@@ -106,7 +106,7 @@ Le opzioni sopra restano bloccate sui rispettivi prerequisiti ambientali **solo 
 4. **Storico traccia limitato** (`BoundedFifoMap`, scadenza pigra) e vista sulla mappa offline (app mobile, `local-portal/`), con stato "visto X minuti fa"/segnale perso.
 5. **Firmware e test sul campo**: solo con un prototipo Card reale, da inserire in `docs/test-protocol.md`.
 
-**Stato**: in attesa di un ok esplicito dell'utente per iniziare la tappa 2.
+**Stato (10 dicembre 2026)**: tappa 2 **parzialmente fatta** — codec compatto da 33 byte, AES-256-CCM con tag da 8 byte, anti-replay a contatore, `PositionTrackStore` limitato con scadenza pigra (`node/src/position-track.ts`, `tests/unit/position-track.test.ts`). **Non ancora fatto, in attesa di una decisione dell'utente**: l'integrazione in `NomadNode` (tipo di messaggio, handler, propagazione), perché misurando è emerso che il `Packet` JSON attuale porta anche 33 byte di dati a 258 byte (due frammenti LoRa), con un airtime incompatibile col duty-cycle a SF alto. Serve scegliere il framing sul filo: (A) frame radio compatto dedicato accanto al JSON nei driver LoRa; (B) un formato di pacchetto compatto generale per tutta la mesh (più invasivo, tocca tutto); (C) restare su JSON e limitare il Tracker a SF bassi/raggio corto. Dettaglio e confronto nel report della sessione.
 
 ### Candidato non pianificato — ingresso di tracker LoRa di terzi (10 dicembre 2026)
 
