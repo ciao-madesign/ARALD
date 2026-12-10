@@ -94,6 +94,24 @@ Le opzioni sopra restano bloccate sui rispettivi prerequisiti ambientali **solo 
 
 **Stato**: non pianificata, in attesa di una decisione esplicita dell'utente su se/quando affrontarla.
 
+### Tracker Mode della ARALD Card — specifica scritta, implementazione non iniziata (10 dicembre 2026)
+
+**Specifica completa e decisioni (6, prese una alla volta con l'utente)**: `docs/beacon.md`, sezione "Tracker Mode — specifica". Non ripetute qui. Sintesi: invio periodico (5 min fissi, più modalità veloce con avviso dei contro) della posizione di una persona a un gruppo chiuso, solo da smartphone abbinato via BLE, tag da 8 byte con chiave di gruppo, consenso a tempo con avvio automatico su SOS, priorità assoluta d'airtime all'SOS, traccia locale di default e al cloud solo su SOS/consenso con chiave di soccorso separata.
+
+**Non bloccata su un prerequisito esterno per la parte software**; solo il firmware reale della Card dipende dal prototipo. Tappe proposte, una alla volta con ok esplicito tra l'una e l'altra (workflow a doppio check, `CLAUDE.md`):
+
+1. **Specifica** — fatta (`docs/beacon.md`).
+2. **Codec compatto e handler nel nodo**: scelta dell'AEAD, formato byte-esatto, tipo di payload dedicato con validazione difensiva, anti-replay a contatore, test di robustezza sui pacchetti malformati.
+3. **Simulazione d'airtime e duty-cycle** in `tools/scenario-model/`: verifica delle stime di `docs/beacon.md`, taratura di budget e riserva SOS.
+4. **Storico traccia limitato** (`BoundedFifoMap`, scadenza pigra) e vista sulla mappa offline (app mobile, `local-portal/`), con stato "visto X minuti fa"/segnale perso.
+5. **Firmware e test sul campo**: solo con un prototipo Card reale, da inserire in `docs/test-protocol.md`.
+
+**Stato**: in attesa di un ok esplicito dell'utente per iniziare la tappa 2.
+
+### Candidato non pianificato — ingresso di tracker LoRa di terzi (10 dicembre 2026)
+
+Adattatore in ingresso per posizioni da tracker LoRa non-ARALD (es. moduli Reyax e simili), **rimandato deliberatamente** dopo i test sul campo del Tracker Mode. Un tracker di terzi non può avere la chiave di gruppo, quindi sarebbe un ingresso non autenticato: se mai fatto, solo a fiducia bassa, con etichetta "non verificato" sempre visibile e separato dalle tracce autenticate, e un parser difensivo per ogni formato. Da riprendere solo se il campo mostra una richiesta reale.
+
 ### ARALD Data Plane — distribuzione efficiente dei contenuti (proposto dall'utente, 2 ottobre 2026, valutato contro il codice reale)
 
 **Proposta dell'utente**: separare un Control Plane (SOS/ACK/posizione/routing, priorità assoluta) da un Data Plane (file/Wiki/mappe/aggiornamenti, distribuzione "torrent-like" con Content ID, chunking, cache distribuita, multi-sorgente, rarest-first), con una distinzione netta tra Open Content (replicabile da qualunque nodo autorizzato) e Private Content (i relay lo trasportano senza poterlo leggere, nessuna replica P2P automatica). Private Swarm ed erasure/fountain coding esplicitamente rimandati a una V2, non requisiti per la prima versione — disciplina già coerente con lo stile del progetto.
