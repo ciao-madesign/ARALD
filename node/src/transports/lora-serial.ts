@@ -290,6 +290,7 @@ export class LoraSerialTransport implements Transport {
 
   private readonly packetHandlers: PacketHandler[] = [];
   private readonly trackFrameHandlers: Array<(frame: Buffer, ttl: number) => void> = [];
+  private readonly transmitHandlers: Array<(frameBytes: number) => void> = [];
   /** Compact track frames waiting in `sendQueue` — capped by `MAX_PENDING_TRACK_FRAMES` so a flood of forwards can never fill the queue shared with real packets. */
   private pendingTrackFrames = 0;
   private readonly connectedHandlers: PeerConnectedHandler[] = [];
@@ -602,18 +603,33 @@ export class LoraSerialTransport implements Transport {
     await this.bridge.writeRegister(REG_PAYLOAD_LENGTH, frame.length);
     await this.bridge.writeRegister(REG_OP_MODE, buildOpModeByte(LoraMode.TX));
 
-    const deadline = Date.now() + this.txTimeoutMs;
-    for (;;) {
-      const irq = await this.bridge.readRegister(REG_IRQ_FLAGS);
-      if (irq & IrqFlag.TX_DONE) {
-        await this.bridge.writeRegister(REG_IRQ_FLAGS, IrqFlag.TX_DONE); // clear-on-write-1 (sx127x-registers.ts)
-        break;
+    // From here the radio may be on the air: the airtime is spent even if TxDone never arrives or RX re-entry fails.
+    try {
+      const deadline = Date.now() + this.txTimeoutMs;
+      for (;;) {
+        const irq = await this.bridge.readRegister(REG_IRQ_FLAGS);
+        if (irq & IrqFlag.TX_DONE) {
+          await this.bridge.writeRegister(REG_IRQ_FLAGS, IrqFlag.TX_DONE); // clear-on-write-1 (sx127x-registers.ts)
+          break;
+        }
+        if (Date.now() > deadline) throw new Error("LoRa TX timed out waiting for TxDone");
+        await sleep(this.pollIntervalMs);
       }
-      if (Date.now() > deadline) throw new Error("LoRa TX timed out waiting for TxDone");
-      await sleep(this.pollIntervalMs);
+      await this.enterRxContinuous();
+      this.lastFragmentTransmittedAt = Date.now();
+    } finally {
+      this.notifyTransmitted(frame.length);
     }
-    await this.enterRxContinuous();
-    this.lastFragmentTransmittedAt = Date.now();
+  }
+
+  private notifyTransmitted(frameBytes: number): void {
+    for (const handler of this.transmitHandlers) {
+      try {
+        handler(frameBytes);
+      } catch {
+        // a faulty accounting listener must never break the radio
+      }
+    }
   }
 
   private async enterRxContinuous(): Promise<void> {
@@ -741,6 +757,10 @@ export class LoraSerialTransport implements Transport {
 
   onTrackFrame(handler: (trackFrame: Buffer, ttl: number) => void): void {
     this.trackFrameHandlers.push(handler);
+  }
+
+  onTransmit(handler: (frameBytes: number) => void): void {
+    this.transmitHandlers.push(handler);
   }
 
   onPacket(handler: PacketHandler): void {

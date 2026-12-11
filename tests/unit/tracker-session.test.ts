@@ -428,4 +428,20 @@ describe("review regressions", () => {
     expect(s.drainNotices()[0]).toEqual({ kind: "stopped", reason: "expired" });
     expect(s.effectiveIntervalMs).toBe(300_000);
   });
+  it("radioAirtimeIncludesOwn: the legal cap is checked on the recorded total only, own frames not added twice", () => {
+    const c = clock();
+    const s = mk(c, { airtimeS: 1, normalIntervalMs: 1000, radioAirtimeIncludesOwn: true }); // limite legale 36 s
+    s.start({ durationMs: 12 * HOUR_MS });
+    s.recordOtherAirtime(35); // totale reale, tracker compreso
+    s.tick();
+    s.markSent(); // addebito proprio (quota): non si somma al totale reale
+    c.advance(250_000);
+    expect(s.tick()).toMatchObject({ action: "send" }); // 35 + 1 = 36
+    const t = mk(clock(), { airtimeS: 1, normalIntervalMs: 1000 }); // default: altrui + proprio
+    t.start({ durationMs: 12 * HOUR_MS });
+    t.recordOtherAirtime(35);
+    t.tick();
+    t.markSent();
+    expect(t.tick()).toEqual({ action: "wait" });
+  });
 });

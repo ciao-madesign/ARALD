@@ -87,6 +87,18 @@ describe.each(rigs)("compact track frame over the $name driver", (rig) => {
     expect(sent[0].length).toBe(COMPACT_FRAME_TRACK_BYTES);
   });
 
+  it("reports every transmitted radio frame's size through onTransmit (duty-cycle accounting)", async () => {
+    const { a } = await pair();
+    const reported: number[] = [];
+    a.transport.onTransmit((bytes) => reported.push(bytes));
+    a.transport.onTransmit(() => {
+      throw new Error("faulty listener must not break the radio");
+    });
+    await a.transport.sendTrackFrame(track(3), 1);
+    await a.transport.sendTrackFrame(track(4), 1);
+    expect(reported).toEqual([COMPACT_FRAME_TRACK_BYTES, COMPACT_FRAME_TRACK_BYTES]);
+  });
+
   it("does not create a peer connection from a compact frame", async () => {
     const { a, b } = await pair();
     let connected = false;
@@ -161,5 +173,21 @@ describe.each(rigs)("compact track frame over the $name driver", (rig) => {
     await a.transport.start();
     await a.transport.stop();
     await expect(a.transport.sendTrackFrame(track(1), 1)).rejects.toThrow(/not started/);
+  });
+});
+
+describe("airtime accounting on a failed TX (SX127x)", () => {
+  afterEach(() => MockBinding.reset());
+  it("a TX that never reports TxDone is still reported through onTransmit (the airtime was spent)", async () => {
+    const { stream: s, port } = await stream();
+    const device = new FakeSX127xSerialDevice(port);
+    (device as unknown as { transmitCurrentFifo: () => void }).transmitCurrentFifo = () => {}; // radio on air, TxDone never arrives
+    const transport = new LoraSerialTransport(Identity.generate().nodeId, s, { pollIntervalMs: 5, connectTimeoutMs: 2000, txTimeoutMs: 60 });
+    await transport.start();
+    const reported: number[] = [];
+    transport.onTransmit((bytes) => reported.push(bytes));
+    await expect(transport.sendTrackFrame(track(7), 1)).rejects.toThrow(/TxDone/);
+    expect(reported).toEqual([COMPACT_FRAME_TRACK_BYTES]);
+    await transport.stop();
   });
 });

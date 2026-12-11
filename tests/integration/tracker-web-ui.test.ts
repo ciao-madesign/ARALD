@@ -210,4 +210,60 @@ describe("WebUiServer tracker endpoint", () => {
     });
     expect((await sos.json()).trackerStarted).toBe(true);
   });
+  it("all real radio airtime counts once against the legal cap — own frames, others' traffic, a second radio, even while a publish is pending", async () => {
+    let t = 1_800_000_000_000;
+    let published = 0;
+    let c!: TrackerController;
+    const makeController = (extra: () => void) =>
+      new TrackerController({
+        publish: async () => {
+          c.recordRadioTransmit(41); // il driver segnala il frame proprio durante publish: conta una volta nel totale reale
+          extra(); // traffico altrui trasmesso mentre l'invio è in coda (es. un SOS a più frammenti): deve contare
+          published++;
+          return 1;
+        },
+        session: { airtimeS: 1, dutyCycle: 0.01, normalIntervalMs: 1000 }, // limite legale 36 s/ora, quota tracker 18 s
+        airtimeForBytes: () => 1,
+        now: () => t,
+      });
+    c = makeController(() => {
+      for (let i = 0; i < 10; i++) c.recordRadioTransmit(100);
+    });
+    c.pushPosition(46, 11, t);
+    c.session.start({ durationMs: 12 * HOUR_MS });
+    await c.tick();
+    expect(published).toBe(1); // totale reale: 1 (proprio) + 10 (altrui, durante publish) = 11 s
+    for (let i = 0; i < 24; i++) c.recordRadioTransmit(100); // 35 s
+    t += 250_000;
+    c.pushPosition(46, 11, t);
+    await c.tick(); // 35 + 1 = 36: ancora nel limite
+    expect(published).toBe(2);
+    t += 250_000;
+    c.pushPosition(46, 11, t);
+    await c.tick(); // il totale reale (47 s, di cui 10 durante publish) supera il limite: il tracker cede
+    expect(published).toBe(2);
+    c.close();
+  });
+  it("NomadNode re-emits transmitted-frame sizes of its transports as radio:tx", async () => {
+    const n = new NomadNode();
+    let handler: ((bytes: number) => void) | undefined;
+    const seen: Array<[number, string]> = [];
+    n.on("radio:tx", (bytes: number, id: string) => seen.push([bytes, id]));
+    n.addTransport({
+      id: "fake-radio",
+      start: async () => {},
+      stop: async () => {},
+      connect: async () => "x",
+      send: async () => {},
+      onPacket: () => {},
+      onPeerConnected: () => {},
+      onPeerDisconnected: () => {},
+      onTransmit: (h) => {
+        handler = h;
+      },
+    });
+    handler?.(41);
+    expect(seen).toEqual([[41, "fake-radio"]]);
+    await n.stop();
+  });
 });

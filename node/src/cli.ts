@@ -295,6 +295,12 @@ async function main(): Promise<void> {
   }
   const exposePositionTracks = args["expose-position-tracks"] === "true";
   const enableTracker = args["enable-tracker"] === "true";
+  // Limite di duty-cycle della sotto-banda usata (EU868: 1% nelle sotto-bande tipiche, 0,1% o 10% in altre); mai un valore non valido in silenzio.
+  const trackerDutyCycle = args["tracker-duty-cycle"] === undefined ? 0.01 : Number(args["tracker-duty-cycle"]);
+  if (!(trackerDutyCycle > 0 && trackerDutyCycle <= 1)) {
+    console.error("--tracker-duty-cycle must be a fraction greater than 0 and at most 1 (e.g. 0.01 for 1%)");
+    process.exit(1);
+  }
   if (enableTracker && !args["lora-serial-port"]) {
     console.error("--enable-tracker requires --lora-serial-port: without a LoRa radio there is nothing to send the track on");
     process.exit(1);
@@ -645,24 +651,24 @@ async function main(): Promise<void> {
     }
 
     // Tracker Mode: stessi parametri radio del driver LoRa configurato (airtime del frame compatto a SF scelto, BW 125 salvo --lora-bandwidth-hz)
+    const trackerSf =
+      Number.isInteger(Number(args["lora-spreading-factor"])) && Number(args["lora-spreading-factor"]) >= 6 && Number(args["lora-spreading-factor"]) <= 12 ? Number(args["lora-spreading-factor"]) : 7;
+    const trackerPhy = {
+      ...DEFAULT_LORA_AIRTIME_PHY,
+      ...(Number(args["lora-bandwidth-hz"]) > 0 ? { bandwidthHz: Number(args["lora-bandwidth-hz"]) } : {}),
+      ...(Number.isInteger(Number(args["lora-coding-rate-denominator"])) && Number(args["lora-coding-rate-denominator"]) >= 5 && Number(args["lora-coding-rate-denominator"]) <= 8
+        ? { codingRateDenom: Number(args["lora-coding-rate-denominator"]) }
+        : {}),
+    };
     const trackerController = enableTracker
       ? new TrackerController({
           publish: (point) => node.publishPositionTrack(point),
-          session: {
-            airtimeS: loraAirtimeS(
-              COMPACT_FRAME_TRACK_BYTES,
-              Number.isInteger(Number(args["lora-spreading-factor"])) && Number(args["lora-spreading-factor"]) >= 6 && Number(args["lora-spreading-factor"]) <= 12 ? Number(args["lora-spreading-factor"]) : 7,
-              {
-                ...DEFAULT_LORA_AIRTIME_PHY,
-                ...(Number(args["lora-bandwidth-hz"]) > 0 ? { bandwidthHz: Number(args["lora-bandwidth-hz"]) } : {}),
-                ...(Number.isInteger(Number(args["lora-coding-rate-denominator"])) && Number(args["lora-coding-rate-denominator"]) >= 5 && Number(args["lora-coding-rate-denominator"]) <= 8
-                  ? { codingRateDenom: Number(args["lora-coding-rate-denominator"]) }
-                  : {}),
-              },
-            ),
-          },
+          airtimeForBytes: (bytes) => loraAirtimeS(bytes, trackerSf, trackerPhy),
+          session: { airtimeS: loraAirtimeS(COMPACT_FRAME_TRACK_BYTES, trackerSf, trackerPhy), dutyCycle: trackerDutyCycle },
         })
       : undefined;
+    // Il tempo radio realmente trasmesso dal nodo (SOS, inoltri, messaggi) riduce il margine del tracker.
+    if (trackerController) node.on("radio:tx", (frameBytes: number) => trackerController.recordRadioTransmit(frameBytes));
 
     const trackerToken = trackerController ? randomBytes(16).toString("hex") : undefined;
     if (trackerToken) console.log(`Tracker token (enter it in the phone's Tracker panel, never share it): ${trackerToken}`);

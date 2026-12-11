@@ -25,6 +25,8 @@ export interface TrackerControllerOptions {
   publish: (point: PositionTrackPoint) => Promise<unknown>;
   session?: Partial<TrackerSessionOptions> & { airtimeS: number };
   tickMs?: number;
+  /** Airtime in secondi di un frame radio da `bytes` byte, con i parametri LoRa configurati: serve a contare il traffico altrui (`recordRadioTransmit()`). */
+  airtimeForBytes?: (bytes: number) => number;
   now?: () => number;
 }
 
@@ -48,6 +50,7 @@ export class TrackerController {
   private readonly runner: TrackerRunner;
   private readonly now: () => number;
   private readonly tickMs: number;
+  private readonly airtimeForBytes: ((bytes: number) => number) | undefined;
   private lastPosition: { lat: number; lon: number; timestamp: number } | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private notices: Array<{ id: number; at: number; notice: TrackerNotice }> = [];
@@ -55,10 +58,22 @@ export class TrackerController {
 
   constructor(options: TrackerControllerOptions) {
     this.now = options.now ?? Date.now;
+    this.airtimeForBytes = options.airtimeForBytes;
     this.tickMs = Number.isFinite(options.tickMs) && (options.tickMs as number) > 0 ? (options.tickMs as number) : DEFAULT_TICK_MS;
-    this.session = new TrackerSession({ now: this.now, dutyCycle: 0.01, ...options.session, airtimeS: options.session?.airtimeS ?? 0.1 });
+    this.session = new TrackerSession({ now: this.now, dutyCycle: 0.01, ...options.session, airtimeS: options.session?.airtimeS ?? 0.1, radioAirtimeIncludesOwn: options.airtimeForBytes !== undefined });
     const source: PositionSource = { getPosition: async () => this.lastPosition };
     this.runner = new TrackerRunner({ session: this.session, source, publish: options.publish, now: this.now, maxPositionAgeMs: PHONE_POSITION_MAX_AGE_MS });
+  }
+
+  /**
+   * Un frame radio trasmesso dal nodo (evento `radio:tx`, da ogni transport, tentativi falliti compresi): TUTTO il
+   * tempo radio reale, frame del tracker inclusi, conta contro il limite di duty-cycle complessivo (la quota propria
+   * del tracker resta addebitata da `markSent()`). Con due radio sulla stessa sotto-banda ogni trasmissione conta.
+   */
+  recordRadioTransmit(frameBytes: number): void {
+    if (!this.airtimeForBytes) return;
+    if (!Number.isFinite(frameBytes) || frameBytes <= 0) return;
+    this.session.recordOtherAirtime(this.airtimeForBytes(frameBytes));
   }
 
   /** Posizione dal telefono. Valori non numerici o fuori range sono rifiutati (mai memorizzati). */

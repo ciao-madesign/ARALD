@@ -66,6 +66,12 @@ export interface TrackerSessionOptions {
   /** Duty-cycle legale della sotto-banda (0.01 = 1%; 1 = nessun limite). */
   dutyCycle: number;
   sosReserve?: number;
+  /**
+   * `true` se `recordOtherAirtime()` riceve **tutto** il tempo radio realmente trasmesso, frame del tracker compresi
+   * (contatore dei driver, `Transport.onTransmit`): il limite legale complessivo si controlla allora su quel solo
+   * totale, senza sommarci di nuovo l'airtime proprio. Default `false`: `recordOtherAirtime()` è solo traffico altrui.
+   */
+  radioAirtimeIncludesOwn?: boolean;
   /** Finestra mobile del conteggio del tempo radio. Default 1 ora. */
   windowMs?: number;
 }
@@ -109,6 +115,7 @@ export class TrackerSession {
   private readonly sosReserve: number;
   private readonly windowMs: number;
   private readonly airtime: AirtimeWindow;
+  private readonly radioAirtimeIncludesOwn: boolean;
   private readonly otherAirtime: AirtimeWindow;
   private noticedBudgetExhausted = false;
   private noticedSendFailing = false;
@@ -133,6 +140,7 @@ export class TrackerSession {
     const reserve = options.sosReserve ?? TRACKER_DEFAULT_SOS_RESERVE;
     this.sosReserve = Number.isFinite(reserve) && reserve >= 0 && reserve < 1 ? reserve : TRACKER_DEFAULT_SOS_RESERVE;
     this.windowMs = options.windowMs !== undefined && options.windowMs >= 60_000 ? options.windowMs : HOUR_MS;
+    this.radioAirtimeIncludesOwn = options.radioAirtimeIncludesOwn === true;
     this.airtime = new AirtimeWindow(this.windowMs, this.now);
     this.otherAirtime = new AirtimeWindow(this.windowMs, this.now);
   }
@@ -284,7 +292,8 @@ export class TrackerSession {
     const trackerUsed = this.airtime.total();
     if (trackerUsed + this.airtimeS > this.trackerCapS() + 1e-9) return false; // mai oltre la propria quota
     const legalCap = this.dutyCycle * (this.windowMs / 1000);
-    return trackerUsed + this.otherAirtime.total() + this.airtimeS <= legalCap + 1e-9; // né oltre il limite legale complessivo
+    const used = this.radioAirtimeIncludesOwn ? this.otherAirtime.total() : trackerUsed + this.otherAirtime.total();
+    return used + this.airtimeS <= legalCap + 1e-9; // né oltre il limite legale complessivo
   }
 
   tick(): TickResult {

@@ -1912,6 +1912,14 @@ Revisione (high), corretti con test: **il preflight CORS non ammetteva `X-Tracke
 
 Limiti: il token si inserisce a mano (non è nel QR di pairing, per non cambiarne il formato); chi ha accesso al terminale o alla macchina del nodo lo vede; nessuna rotazione se non riavviando il nodo; mai provato su telefono reale.
 
+### #159 — Tracker Mode: conteggio del tempo radio reale (11 dicembre 2026)
+
+Prima il budget di duty-cycle del tracker contava solo i propri invii: SOS, inoltri e messaggi non lo riducevano. Ora `Transport` ha un hook opzionale `onTransmit(frameBytes)`, implementato dai due driver LoRa (chiamato per ogni frame effettivamente messo in onda, **anche se TxDone non arriva** o il rientro in RX fallisce — il tempo radio è comunque speso); `NomadNode.addTransport()` lo rilancia come evento `radio:tx`; `TrackerController.recordRadioTransmit()` converte i byte in secondi con la formula LoRa e alimenta `TrackerSession.recordOtherAirtime()`. Con `radioAirtimeIncludesOwn` il limite legale complessivo si controlla sul solo totale reale (frame del tracker compresi, uno per ogni radio su cui sono usciti), mentre la quota propria del tracker resta addebitata da `markSent()`. Nuovo flag `--tracker-duty-cycle` (default 0,01, validato).
+
+Revisione (high), corretti con test: la prima versione saltava ogni frame trasmesso mentre un invio del tracker era in coda (un SOS a più frammenti restava invisibile) e contava un solo frame con due radio → ora si conta tutto il tempo radio reale una volta; tentativi di TX falliti/scaduti non venivano riportati → notifica in `finally`; duty-cycle fisso all'1% → flag.
+
+Limiti: SF/BW/CR per la conversione vengono dai flag del CLI, non letti dal driver; la preambolo/header usano i valori standard; il listener non viene staccato alla chiusura del controller (il nodo si spegne con lui); i frame trasmessi prima della creazione del controller non sono contati.
+
 ## Nota sui test di scala: soglia TTL ricalibrata due volte
 
 `tests/network/simulate.test.ts`'s "a TTL shorter than the mesh's depth leaves the farthest nodes legitimately unreachable" non verifica una proprietà di sicurezza, ma è comunque rilevante qui: il suo margine numerico è dovuto essere aumentato due volte in questa sessione (prima per il routing a costo, poi per il retry verso il prossimo fornitore) perché entrambe le funzionalità rendono la propagazione del contenuto più efficiente, spostando il punto in cui un nodo lontano riesce comunque a trovare una copia in cache entro il budget TTL. Ora usa una distanza volutamente enorme rispetto al TTL (~5x) invece di un margine "appena sufficiente", proprio per non dover essere ricalibrato una terza volta a ogni miglioramento futuro dell'efficienza della mesh.

@@ -1360,6 +1360,7 @@ export class NomadNode extends EventEmitter {
 
   addTransport(transport: Transport): void {
     transport.onTrackFrame?.((frame, ttl) => this.handleTrackFrame(frame, ttl));
+    transport.onTransmit?.((frameBytes) => this.emit("radio:tx", frameBytes, transport.id));
     transport.onPacket((packet, fromPeerId) => this.handlePacket(packet, fromPeerId));
     transport.onPeerConnected((peerId, address) => {
       this.peers.upsert(peerId, address);

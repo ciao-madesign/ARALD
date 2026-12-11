@@ -34,4 +34,10 @@ export interface Transport {
   sendTrackFrame?(trackFrame: Buffer, ttl: number): Promise<void>;
   /** Optional counterpart of `sendTrackFrame()`: called for every well-formed compact frame received (authentication is the caller's job). */
   onTrackFrame?(handler: (trackFrame: Buffer, ttl: number) => void): void;
+  /**
+   * Optional: called after every radio frame this transport has actually transmitted (`frameBytes` = bytes on air,
+   * header included). Lets the node account real airtime against the duty-cycle (`docs/beacon.md`, Tracker Mode)
+   * without depending on a specific driver. Only radios with a duty-cycle (the LoRa serial drivers) implement it.
+   */
+  onTransmit?(handler: (frameBytes: number) => void): void;
 }
