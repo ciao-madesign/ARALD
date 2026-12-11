@@ -730,6 +730,12 @@
               </div>
               <p class="hint">Invia la tua posizione al gruppo per il tempo che scegli. Usa il GPS di questo telefono: se cade, il tracker si ferma e te lo dice.</p>
             </summary>
+            <div id="tracker-token-box" hidden>
+              <p class="hint">Per comandare il tracker serve il suo token, stampato all'avvio del nodo sul computer del Box. Non è la password di rete.</p>
+              <input type="password" id="tracker-token-input" autocomplete="off" placeholder="Token del tracker">
+              <button type="button" id="tracker-token-save">Salva token</button>
+            </div>
+            <div id="tracker-actions">
             <div id="tracker-config">
               <label>Durata
                 <select id="tracker-duration"><option value="2">2 ore</option><option value="6">6 ore</option><option value="12">12 ore</option><option value="24">24 ore</option></select>
@@ -743,6 +749,7 @@
             </div>
             <button type="button" id="tracker-start">Avvia tracker</button>
             <button type="button" id="tracker-stop" hidden>Ferma tracker</button>
+            </div>
             <p class="hint is-urgent" id="tracker-error" hidden></p>
             <ul id="tracker-notices"></ul>
           </details>

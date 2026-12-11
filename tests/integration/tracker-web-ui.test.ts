@@ -9,6 +9,7 @@ import type { PositionTrackPoint } from "../../node/src/position-track.js";
 describe("WebUiServer tracker endpoint", () => {
   const TOKEN = "K7XM-2QRT";
   const KEY = Buffer.alloc(32, 4);
+  const TRACKER_TOKEN = "0123456789abcdef0123456789abcdef";
   let node: NomadNode | undefined;
   let webUi: WebUiServer | undefined;
   let controller: TrackerController | undefined;
@@ -32,20 +33,21 @@ describe("WebUiServer tracker endpoint", () => {
       session: { airtimeS: 0.1 },
       tickMs: 50,
     });
-    webUi = new WebUiServer(node, { port: 0, networkPassword: TOKEN, trackerController: withController ? controller : undefined, allowServiceCalls: true });
+    webUi = new WebUiServer(node, { port: 0, networkPassword: TOKEN, trackerController: withController ? controller : undefined, trackerToken: withController ? TRACKER_TOKEN : undefined, allowServiceCalls: true });
     await webUi.start();
   };
-  const call = (method: string, body?: unknown, auth = true) =>
+  const call = (method: string, body?: unknown, auth = true, token: string | null = TRACKER_TOKEN) =>
     fetch(`http://127.0.0.1:${webUi!.port}/api/tracker`, {
       method,
-      headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${TOKEN}` } : {}) },
+      headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${TOKEN}` } : {}), ...(token ? { "X-Tracker-Token": token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const position = () => call("POST", { action: "position", lat: 46.5, lon: 11.3 });
 
   it("constructing without a networkPassword throws", () => {
     const n = new NomadNode();
-    expect(() => new WebUiServer(n, { port: 0, trackerController: new TrackerController({ publish: async () => 1 }) })).toThrow(/networkPassword/);
+    expect(() => new WebUiServer(n, { port: 0, trackerController: new TrackerController({ publish: async () => 1 }), trackerToken: TRACKER_TOKEN })).toThrow(/networkPassword/);
+    expect(() => new WebUiServer(n, { port: 0, networkPassword: TOKEN, trackerController: new TrackerController({ publish: async () => 1 }), trackerToken: "short" })).toThrow(/trackerToken/);
   });
   it("404s when not enabled, 401 without the password", async () => {
     await setup(false);
@@ -102,7 +104,7 @@ describe("WebUiServer tracker endpoint", () => {
     await position();
     const res = await fetch(`http://127.0.0.1:${webUi!.port}/api/emergency-beacons`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}`, "X-Tracker-Token": TRACKER_TOKEN },
       body: JSON.stringify({ message: "help", lat: 46.5, lon: 11.3 }),
     });
     expect(res.status).toBe(200);
@@ -114,7 +116,7 @@ describe("WebUiServer tracker endpoint", () => {
     await setup();
     const res = await fetch(`http://127.0.0.1:${webUi!.port}/api/emergency-beacons`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}`, "X-Tracker-Token": TRACKER_TOKEN },
       body: JSON.stringify({ message: "help", lat: 46.1, lon: 11.2 }),
     });
     expect(res.status).toBe(200);
@@ -135,5 +137,77 @@ describe("WebUiServer tracker endpoint", () => {
     await call("POST", { action: "start", durationMs: 2 * HOUR_MS });
     await webUi!.stop();
     expect(controller!.status().active).toBe(false);
+  });
+  it("a guest with the network password but no tracker token cannot read, command or spoof the tracker", async () => {
+    await setup();
+    for (const token of [null, "wrong-token-wrong-token-1234"]) {
+      expect((await call("GET", undefined, true, token)).status).toBe(401);
+      expect((await call("POST", { action: "position", lat: 0, lon: 0 }, true, token)).status).toBe(401);
+      expect((await call("POST", { action: "stop" }, true, token)).status).toBe(401);
+      expect((await call("POST", { action: "start", durationMs: 2 * HOUR_MS }, true, token)).status).toBe(401);
+    }
+    expect((await (await call("GET")).json()).active).toBe(false);
+  });
+  it("a guest SOS (no tracker token) does not start the owner's tracker", async () => {
+    await setup();
+    const res = await fetch(`http://127.0.0.1:${webUi!.port}/api/emergency-beacons`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ message: "help", lat: 46.1, lon: 11.2 }),
+    });
+    expect(res.status).toBe(200); // l'SOS dell'ospite parte comunque
+    expect((await (await call("GET")).json()).active).toBe(false);
+  });
+  it("/api/pairing shows the tracker token on the node's own machine only, never in the cached shared copy", async () => {
+    node = new NomadNode({ positionTrackKey: KEY });
+    controller = new TrackerController({ publish: async () => 1 });
+    webUi = new WebUiServer(node, { port: 0, allowServiceCalls: true, networkPassword: TOKEN, trackerController: controller, trackerToken: TRACKER_TOKEN, pairingOnLan: true });
+    await webUi.start();
+    const local = await (await fetch(`http://127.0.0.1:${webUi.port}/api/pairing`)).json();
+    expect(local.trackerToken).toBe(TRACKER_TOKEN);
+    const forwarded = await (await fetch(`http://127.0.0.1:${webUi.port}/api/pairing`, { headers: { "X-Forwarded-For": "10.0.0.9" } })).json();
+    expect(forwarded.trackerToken).toBeUndefined();
+    const crossSite = await (await fetch(`http://127.0.0.1:${webUi.port}/api/pairing`, { headers: { Origin: "http://evil.example" } })).json();
+    expect(crossSite.trackerToken).toBeUndefined();
+  });
+  it("CORS preflight allows the X-Tracker-Token header (review regression: the app is cross-origin)", async () => {
+    await setup();
+    const res = await fetch(`http://127.0.0.1:${webUi!.port}/api/tracker`, {
+      method: "OPTIONS",
+      headers: { Origin: "capacitor://localhost", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,x-tracker-token,content-type" },
+    });
+    expect((res.headers.get("access-control-allow-headers") ?? "").toLowerCase()).toContain("x-tracker-token");
+  });
+  it("401 carries a machine-readable reason; an SOS with a wrong token says trackerStarted:false", async () => {
+    await setup();
+    const res = await call("GET", undefined, true, "wrong-token-wrong-token-1234");
+    expect(res.status).toBe(401);
+    expect((await res.json()).reason).toBe("tracker-token");
+    const sos = await fetch(`http://127.0.0.1:${webUi!.port}/api/emergency-beacons`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}`, "X-Tracker-Token": "stale-stale-stale-stale-1" },
+      body: JSON.stringify({ message: "help", lat: 46.1, lon: 11.2 }),
+    });
+    expect(sos.status).toBe(200);
+    expect((await sos.json()).trackerStarted).toBe(false);
+    expect((await (await call("GET")).json()).active).toBe(false);
+  });
+  it("wrong tokens accumulate in their own counter and lock the address (429), even though the password succeeds each time", async () => {
+    node = new NomadNode({ positionTrackKey: KEY });
+    controller = new TrackerController({ publish: async () => 1 });
+    webUi = new WebUiServer(node, { port: 0, networkPassword: TOKEN, trackerController: controller, trackerToken: TRACKER_TOKEN, authThrottle: { maxFailures: 3, exemptLocal: false } });
+    await webUi.start();
+    for (let i = 0; i < 3; i++) expect((await call("GET", undefined, true, "wrong-token-wrong-token-1234")).status).toBe(401);
+    const locked = await call("GET", undefined, true, TRACKER_TOKEN);
+    expect(locked.status).toBe(429);
+  });
+  it("SOS with the right token reports trackerStarted:true", async () => {
+    await setup();
+    const sos = await fetch(`http://127.0.0.1:${webUi!.port}/api/emergency-beacons`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}`, "X-Tracker-Token": TRACKER_TOKEN },
+      body: JSON.stringify({ message: "help", lat: 46.1, lon: 11.2 }),
+    });
+    expect((await sos.json()).trackerStarted).toBe(true);
   });
 });

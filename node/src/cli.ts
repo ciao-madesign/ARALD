@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { findArgProblems } from "./cli-args.js";
 import { resolveNetworkPassword } from "./network-password-source.js";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -663,6 +664,9 @@ async function main(): Promise<void> {
         })
       : undefined;
 
+    const trackerToken = trackerController ? randomBytes(16).toString("hex") : undefined;
+    if (trackerToken) console.log(`Tracker token (enter it in the phone's Tracker panel, never share it): ${trackerToken}`);
+
     webUi = new WebUiServer(node, {
       port: Number(args["web-port"]),
       host: args["web-host"],
@@ -672,6 +676,7 @@ async function main(): Promise<void> {
       exposeEmergencyBeacons,
       exposePositionTracks,
       trackerController,
+      trackerToken,
       allowRemoteContentIngest,
       allowRemoteNodeAppendIngest,
       allowRemoteRelayCommandIngest,

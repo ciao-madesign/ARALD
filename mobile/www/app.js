@@ -7,6 +7,7 @@
 
 const STORAGE_KEY_URL = "arald.gatewayUrl";
 const STORAGE_KEY_PASSWORD = "arald.networkPassword";
+const STORAGE_KEY_TRACKER_TOKEN = "arald.trackerToken"; // token dedicato al tracker (docs/security.md #158), mai la password di rete
 const STORAGE_KEY_CONTACT_NAMES = "arald.contactNames";
 const STORAGE_KEY_INTRO_SEEN = "arald.introSeen";
 // Bivio di primo avvio (docs/next-steps.md, "Wizard di primo avvio per chi scarica solo l'app e/o
@@ -615,7 +616,7 @@ async function trySendEmergencyBeaconViaGateway({ message, lat, lon }) {
     apiUrl("/api/emergency-beacons"),
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + networkPassword },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + networkPassword, ...trackerTokenHeader() },
       body: JSON.stringify({ message, lat, lon }),
     },
     CALL_TIMEOUT_MS,
@@ -627,6 +628,13 @@ async function trySendEmergencyBeaconViaGateway({ message, lat, lon }) {
     throw new Error("risposta non valida dal gateway (HTTP " + res.status + ")");
   }
   if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
+  if (body.trackerStarted === false) {
+    // L'SOS è partito, ma il tracker del nodo no (token mancante o scaduto): mai un silenzio.
+    localStorage.removeItem(STORAGE_KEY_TRACKER_TOKEN);
+    setTrackerError("SOS inviato, ma il tracker NON è partito: inserisci di nuovo il token del tracker (stampato all'avvio del nodo) e avvialo a mano.");
+    const panel = document.getElementById("tracker-panel");
+    if (panel) panel.open = true;
+  }
   return body.beaconContentId;
 }
 
@@ -855,28 +863,41 @@ async function fetchPositionTracks() {
  * GET /api/tracker (node/src/web-ui.ts) — stato del proprio Tracker Mode (docs/beacon.md). 404 = non
  * offerto da questo gateway (null), stessa degradazione di fetchPositionTracks().
  */
+function trackerTokenHeader() {
+  const token = localStorage.getItem(STORAGE_KEY_TRACKER_TOKEN);
+  return token ? { "X-Tracker-Token": token } : {};
+}
+
 async function fetchTrackerStatus() {
-  const res = await fetchWithTimeout(apiUrl("/api/tracker"), { headers: { Authorization: "Bearer " + networkPassword } }, READ_TIMEOUT_MS);
+  const res = await fetchWithTimeout(apiUrl("/api/tracker"), { headers: { Authorization: "Bearer " + networkPassword, ...trackerTokenHeader() } }, READ_TIMEOUT_MS);
   if (res.status === 404) return null;
+  const errBody = res.ok ? null : await res.clone().json().catch(() => ({}));
+  if (res.status === 401 && errBody.reason === "tracker-token") {
+    // Token assente o scaduto (il nodo ne genera uno nuovo a ogni avvio): si toglie quello salvato, così i prossimi
+    // sondaggi non lo ripresentano e non vengono contati come tentativi sbagliati.
+    localStorage.removeItem(STORAGE_KEY_TRACKER_TOKEN);
+    return { needsToken: true };
+  }
   if (res.status === 401) {
     handlePasswordRejected();
     throw new Error("password di rete non valida");
   }
-  if (!res.ok) throw new Error("HTTP " + res.status);
+  // Pannello facoltativo: un errore qui (429, 5xx) non deve far fallire tutto il refresh della dashboard.
+  if (!res.ok) return null;
   return res.json();
 }
 
 async function postTracker(body) {
   const res = await fetchWithTimeout(
     apiUrl("/api/tracker"),
-    { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + networkPassword }, body: JSON.stringify(body) },
+    { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + networkPassword, ...trackerTokenHeader() }, body: JSON.stringify(body) },
     READ_TIMEOUT_MS,
   );
-  if (res.status === 401) {
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.reason !== "tracker-token") {
     handlePasswordRejected();
     throw new Error("password di rete non valida");
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
   return data;
 }
@@ -1300,6 +1321,19 @@ function finishTour() {
   if (onDone) onDone();
 }
 
+document.getElementById("tracker-token-save").addEventListener("click", () => {
+  const value = document.getElementById("tracker-token-input").value.trim();
+  document.getElementById("tracker-token-input").value = "";
+  if (!value) return;
+  localStorage.setItem(STORAGE_KEY_TRACKER_TOKEN, value);
+  void (async () => {
+    // Verifica subito: un token sbagliato non resta salvato (e non finisce negli header degli SOS) e si dice perché.
+    const status = await fetchTrackerStatus().catch(() => null);
+    if (status && status.needsToken) setTrackerError("Token non valido: controlla di averlo copiato per intero dal terminale del nodo.");
+    else setTrackerError("");
+    void refreshAll();
+  })();
+});
 document.getElementById("tracker-start").addEventListener("click", startTracker);
 document.getElementById("tracker-stop").addEventListener("click", stopTracker);
 document.getElementById("tracker-fast").addEventListener("change", (e) => {
@@ -1730,6 +1764,7 @@ document.getElementById("forget-network").addEventListener("click", () => {
   stopTrackerPush();
   localStorage.removeItem(STORAGE_KEY_URL);
   localStorage.removeItem(STORAGE_KEY_PASSWORD);
+  localStorage.removeItem(STORAGE_KEY_TRACKER_TOKEN);
   gatewayUrl = "";
   networkPassword = "";
   document.getElementById("gateway-input").value = ""; // showSetupScreen() only writes this field when an address is already known — a full reset has none, so it must be cleared here explicitly or a stale address would linger from before the reset
@@ -2972,6 +3007,14 @@ function renderTracker(status) {
     return;
   }
   panel.hidden = false;
+  const needsToken = status.needsToken === true;
+  document.getElementById("tracker-token-box").hidden = !needsToken;
+  document.getElementById("tracker-actions").hidden = needsToken;
+  if (needsToken) {
+    stopTrackerPush();
+    document.getElementById("tracker-state").textContent = "Serve il token";
+    return;
+  }
   document.getElementById("tracker-state").textContent = status.active
     ? "Attivo" + (status.fastMode ? " (veloce)" : "") + " fino alle " + new Date(status.endsAt).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
     : "Spento";

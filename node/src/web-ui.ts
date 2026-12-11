@@ -180,6 +180,13 @@ export interface WebUiOptions {
    */
   trackerController?: TrackerController;
   /**
+   * Segreto dedicato al telefono abbinato per comandare il tracker (header `X-Tracker-Token`), in aggiunta alla
+   * password di rete: quella la ottiene anche un ospite (con `allowServiceCalls` la mostra `/api/pairing`), questo
+   * token invece è mostrato solo sulla macchina del nodo (mai via `pairingOnLan`). Obbligatorio con `trackerController`,
+   * almeno 16 caratteri. Senza token valido: `/api/tracker` risponde 401 e un SOS non avvia il tracker del nodo.
+   */
+  trackerToken?: string;
+  /**
    * Limite ai tentativi sbagliati sulla password di rete (docs/security.md voce #143): per indirizzo, mai globale — dopo
    * `maxFailures` (default 10) password presentate e sbagliate in `windowMs` (default 10 minuti) l'indirizzo riceve `429`
    * con `Retry-After` su ogni richiesta che porta un'intestazione `Authorization`, fino alla fine della finestra. Le
@@ -351,6 +358,8 @@ interface StatusPayload {
 interface PairingInfo {
   networkName: string;
   networkPassword: string;
+  /** Solo sulla macchina del nodo (mai con `pairingOnLan`): il token dedicato che abilita il telefono abbinato a comandare il tracker. */
+  trackerToken?: string;
   /** `host:port` a phone should connect to — present only when a public host could be resolved (explicit `publicHost` or auto-detected LAN IPv4), see `WebUiOptions.publicHost`. */
   address?: string;
   /** `data:image/svg+xml;base64,...` — a scannable QR encoding `arald://pair?h=<address>&n=<networkName>&p=<networkPassword>`, so the mobile app never needs any of the three typed manually. Present only when `address` is known and the pairing URI fits the encoder's capacity (`node/src/qrcode.ts`, ~272 bytes) — omitted, not an empty string, when either isn't true, so the client can tell "not offered" apart from "would be an empty image". */
@@ -1190,6 +1199,7 @@ export class WebUiServer {
   private readonly exposeEmergencyBeacons: boolean;
   private readonly exposePositionTracks: boolean;
   private readonly trackerController: TrackerController | undefined;
+  private readonly trackerToken: string | undefined;
   private readonly allowRemoteContentIngest: boolean;
   private readonly allowRemoteNodeAppendIngest: boolean;
   private readonly allowRemoteRelayCommandIngest: boolean;
@@ -1197,6 +1207,8 @@ export class WebUiServer {
   private readonly networkName: string | undefined;
   private readonly networkPassword: string | undefined;
   private readonly authThrottle: AuthFailureThrottle | undefined;
+  /** Contatore separato per il token del tracker: `authorize()` azzera quello della password a ogni successo, quindi i token sbagliati non si accumulerebbero mai lì. */
+  private readonly trackerThrottle: AuthFailureThrottle | undefined;
   private readonly pairingOnLan: boolean;
   private readonly machineAddresses: () => Set<string>;
   private readonly publicHost: string | undefined;
@@ -1233,6 +1245,7 @@ export class WebUiServer {
     this.pairingOnLan = options.pairingOnLan ?? false;
     this.machineAddresses = options.machineAddresses ?? machineAddresses;
     this.authThrottle = options.authThrottle === false ? undefined : new AuthFailureThrottle({ localAddresses: this.machineAddresses, ...(options.authThrottle ?? {}) });
+    this.trackerThrottle = options.authThrottle === false ? undefined : new AuthFailureThrottle({ localAddresses: this.machineAddresses, ...(options.authThrottle ?? {}) });
     this.exposeLocationRegistry = options.exposeLocationRegistry ?? false;
     if (this.exposeLocationRegistry && !options.networkPassword) {
       throw new Error("WebUiServer: exposeLocationRegistry requires a networkPassword");
@@ -1250,8 +1263,12 @@ export class WebUiServer {
       throw new Error("WebUiServer: exposePositionTracks requires a networkPassword");
     }
     this.trackerController = options.trackerController;
+    this.trackerToken = options.trackerToken;
     if (this.trackerController && !options.networkPassword) {
       throw new Error("WebUiServer: trackerController requires a networkPassword");
+    }
+    if (this.trackerController && (typeof this.trackerToken !== "string" || this.trackerToken.length < 16)) {
+      throw new Error("WebUiServer: trackerController requires a trackerToken of at least 16 characters");
     }
     this.allowRemoteContentIngest = options.allowRemoteContentIngest ?? false;
     if (this.allowRemoteContentIngest && !options.networkPassword) {
@@ -1316,7 +1333,7 @@ export class WebUiServer {
       // cross-origin-relevant endpoint is always reachable.
       res.writeHead(204, {
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tracker-Token",
         "Access-Control-Max-Age": "600",
       });
       res.end();
@@ -1629,7 +1646,34 @@ export class WebUiServer {
       }
       this.cachedPairingInfo = info;
     }
-    sendJson(res, 200, this.cachedPairingInfo);
+    const onThisMachine = !looksForwarded(req.headers) && isThisMachine(req.socket.remoteAddress, this.machineAddresses) && isSameOriginLocalRequest(req);
+    sendJson(res, 200, this.trackerToken && onThisMachine ? { ...this.cachedPairingInfo, trackerToken: this.trackerToken } : this.cachedPairingInfo);
+  }
+
+  /** Il token del tracker nell'header `X-Tracker-Token`, confrontato a tempo costante. Non risponde: chi chiama decide. */
+  private hasValidTrackerToken(req: IncomingMessage): boolean {
+    const presented = req.headers["x-tracker-token"];
+    return typeof presented === "string" && this.trackerToken !== undefined && timingSafeStringEqual(presented, this.trackerToken);
+  }
+
+  /** Come `authorize()` ma per il token del tracker: un token sbagliato conta come tentativo fallito nello stesso limite per indirizzo. */
+  private authorizeTracker(req: IncomingMessage, res: ServerResponse): boolean {
+    const presented = typeof req.headers["x-tracker-token"] === "string";
+    if (this.trackerThrottle && presented) {
+      const wait = this.trackerThrottle.lockedForSeconds(req.socket.remoteAddress);
+      if (wait > 0) {
+        res.setHeader("Retry-After", String(wait));
+        sendJson(res, 429, { error: "too many failed attempts, try again later", reason: "tracker-token-throttled" });
+        return false;
+      }
+    }
+    if (this.hasValidTrackerToken(req)) {
+      if (presented) this.trackerThrottle?.recordSuccess(req.socket.remoteAddress);
+      return true;
+    }
+    if (presented) this.trackerThrottle?.recordFailure(req.socket.remoteAddress);
+    sendJson(res, 401, { error: "missing or invalid tracker token", reason: "tracker-token" });
+    return false;
   }
 
   /**
@@ -2688,6 +2732,7 @@ export class WebUiServer {
       return;
     }
     if (!this.authorize(req, res, this.networkPassword)) return;
+    if (!this.authorizeTracker(req, res)) return;
     sendJson(res, 200, this.trackerController.status());
   }
 
@@ -2704,6 +2749,7 @@ export class WebUiServer {
       return;
     }
     if (!this.authorize(req, res, this.networkPassword)) return;
+    if (!this.authorizeTracker(req, res)) return;
     let raw: Buffer;
     try {
       raw = await readRequestBody(req, MAX_MESSAGE_BODY_BYTES, MAX_CALL_BODY_READ_MS);
@@ -2866,13 +2912,17 @@ export class WebUiServer {
 
     try {
       const sighting = this.node.sendEmergencyBeacon({ message, lat, lon });
+      let trackerStarted = false;
       // Un SOS avvia (o prolunga) il tracker (decisione 3): la posizione dell'SOS è la prima del tracker, altrimenti
       // la sessione troverebbe la sorgente vuota e si fermerebbe subito.
-      if (this.trackerController) {
+      // Solo con il token del telefono abbinato: l'SOS di un ospite non deve avviare né spostare il tracker del proprietario.
+      if (this.trackerController && this.hasValidTrackerToken(req)) {
         if (lat !== undefined && lon !== undefined) this.trackerController.pushPosition(lat, lon);
         this.trackerController.startFromSos();
+        trackerStarted = true;
       }
-      sendJson(res, 200, { beaconContentId: sighting.beaconContentId });
+      // `trackerStarted: false` con un tracker configurato = token mancante/scaduto: l'app lo dice, mai un silenzio.
+      sendJson(res, 200, this.trackerController ? { beaconContentId: sighting.beaconContentId, trackerStarted } : { beaconContentId: sighting.beaconContentId });
     } catch (err) {
       // sendEmergencyBeacon()'s own validation throws for a rejected input (bad message/lat/lon —
       // 400) and an exhausted anti-flood budget (429) — distinguished by message content, same
