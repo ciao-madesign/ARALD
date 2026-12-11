@@ -128,6 +128,16 @@ export function encodeTrackFrame(options: { key: Buffer; senderTag: string; coun
 }
 
 /**
+ * Reads the *unauthenticated* header of a frame (version, sender tag, counter) without any key —
+ * what a relay without the group key can see. Never trust the result for anything but cheap
+ * dedup/rate-limit bookkeeping: only `decodeTrackFrame()` under the key authenticates it.
+ */
+export function peekTrackFrameHeader(frame: Buffer): { senderTag: string; counter: number } | undefined {
+  if (frame.length !== TRACK_FRAME_BYTES || frame.readUInt8(0) !== TRACK_VERSION) return undefined;
+  return { senderTag: frame.subarray(1, 1 + SENDER_TAG_BYTES).toString("hex"), counter: frame.readUInt32BE(1 + SENDER_TAG_BYTES) };
+}
+
+/**
  * Authenticates, decrypts and validates a frame. Returns `undefined` for **anything** that is
  * not exactly a valid frame under `key` (wrong length/version/tag, out-of-range values,
  * unknown flag bits) — never throws on hostile input, same posture as every network-fed parser

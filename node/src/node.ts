@@ -17,6 +17,9 @@ import {
 import { RemoteCatalog } from "./catalog.js";
 import { BoundedFifoMap } from "./bounded-map.js";
 import { SeenCache, decideForward } from "./routing.js";
+import { PositionTrackStore, TRACK_KEY_BYTES, encodeTrackFrame, nextTrackCounter, peekTrackFrameHeader, senderTagFromNodeId, type PositionTrackPoint } from "./position-track.js";
+import { COMPACT_MAX_TTL } from "./transports/compact-frame.js";
+import { TrackRelayLimiter, type TrackRelayLimiterOptions } from "./track-relay.js";
 import { PendingDeliveryQueue } from "./store-and-forward.js";
 import { RateLimiter } from "./rate-limit.js";
 import { TrustLevel, TrustManager, meetsTrustLevel, trustRank } from "./trust.js";
@@ -262,6 +265,17 @@ export interface NomadNodeOptions {
    * Throws in the constructor if set but not exactly 32 bytes.
    */
   emergencyBeaconKey?: Buffer;
+  /**
+   * Tracker Mode (`docs/beacon.md`, `position-track.ts`): 32-byte group key. With it this node
+   * authenticates and stores received compact track frames (`positionTracks`) and can originate
+   * its own (`publishPositionTrack()`); without it the node still relays them blindly (never reads
+   * a position), under the forwarding limits below. Throws if set but not exactly 32 bytes.
+   */
+  positionTrackKey?: Buffer;
+  /** Forwarding limits for compact track frames (`track-relay.ts`). */
+  trackRelay?: TrackRelayLimiterOptions;
+  /** Largest hop count this node honors when forwarding a compact frame (the frame's own ttl is unauthenticated). Default 3. */
+  maxTrackHops?: number;
   /**
    * Consegna esterna differita (`docs/service-catalog.md`, "Servizio
    * pianificato, non ancora costruito" alla stesura di questo commento —
@@ -1076,6 +1090,12 @@ export class NomadNode extends EventEmitter {
   private readonly minTrustForNodeAppend: TrustLevel;
   private readonly minTrustForRelayCommand: TrustLevel;
   private readonly emergencyBeaconKey: Buffer | undefined;
+  private readonly positionTrackKey: Buffer | undefined;
+  private readonly trackRelayLimiter: TrackRelayLimiter;
+  private readonly maxTrackHops: number;
+  private lastTrackCounter: number | undefined;
+  /** Track history of every sender seen (only filled when `positionTrackKey` is set). */
+  readonly positionTracks: PositionTrackStore;
   private readonly externalDeliveryAllowlist: ExternalDeliveryAllowlist | undefined;
   private readonly discoveryServiceUrl: string | undefined;
   private readonly discoveryPublicAddress: string | undefined;
@@ -1299,6 +1319,14 @@ export class NomadNode extends EventEmitter {
       throw new Error("NomadNode: emergencyBeaconKey must be exactly 32 bytes (AES-256-GCM)");
     }
     this.emergencyBeaconKey = options.emergencyBeaconKey;
+    if (options.positionTrackKey !== undefined && options.positionTrackKey.length !== TRACK_KEY_BYTES) {
+      throw new Error("NomadNode: positionTrackKey must be exactly 32 bytes");
+    }
+    this.positionTrackKey = options.positionTrackKey;
+    this.trackRelayLimiter = new TrackRelayLimiter(options.trackRelay);
+    const hops = options.maxTrackHops;
+    this.maxTrackHops = hops !== undefined && Number.isInteger(hops) && hops >= 0 && hops <= 8 ? hops : 3;
+    this.positionTracks = new PositionTrackStore();
     this.discoveryServiceUrl = options.discoveryServiceUrl;
     this.discoveryPublicAddress = options.discoveryPublicAddress;
     this.discoveryPublicLabel = options.discoveryPublicLabel;
@@ -1331,6 +1359,7 @@ export class NomadNode extends EventEmitter {
   }
 
   addTransport(transport: Transport): void {
+    transport.onTrackFrame?.((frame, ttl) => this.handleTrackFrame(frame, ttl));
     transport.onPacket((packet, fromPeerId) => this.handlePacket(packet, fromPeerId));
     transport.onPeerConnected((peerId, address) => {
       this.peers.upsert(peerId, address);
@@ -2709,6 +2738,59 @@ export class NomadNode extends EventEmitter {
    */
   setBroadcastTransport(transport: BeaconBroadcastTransport): void {
     this.broadcastTransport = transport;
+  }
+
+  /**
+   * Originates one Tracker Mode frame for this node's own position (needs `positionTrackKey`):
+   * encodes it with a strictly increasing counter and broadcasts it on every transport that has
+   * a compact radio frame. Returns the number of transports it was handed to. The counter is kept
+   * in memory only — a device that restarts must persist it itself (`nextTrackCounter()` falls
+   * back on the clock, the safety net documented in `position-track.ts`).
+   */
+  async publishPositionTrack(point: PositionTrackPoint, ttl: number = this.maxTrackHops): Promise<number> {
+    if (!this.positionTrackKey) throw new Error("publishPositionTrack: positionTrackKey not configured");
+    if (!Number.isInteger(ttl) || ttl < 0 || ttl > COMPACT_MAX_TTL) throw new Error(`publishPositionTrack: ttl must be an integer 0-${COMPACT_MAX_TTL}`);
+    const senderTag = senderTagFromNodeId(this.nodeId);
+    const counter = nextTrackCounter(this.lastTrackCounter, Date.now());
+    const frame = encodeTrackFrame({ key: this.positionTrackKey, senderTag, counter, point });
+    this.lastTrackCounter = counter;
+    this.trackRelayLimiter.noteSeen(senderTag, counter);
+    let sent = 0;
+    for (const transport of this.transports) {
+      if (!transport.sendTrackFrame) continue;
+      try {
+        await transport.sendTrackFrame(frame, ttl);
+        sent++;
+      } catch {
+        // A full queue or a failing radio on one transport must not stop the others.
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Receives one compact track frame from a transport. Never throws and never trusts the frame:
+   * with the group key it authenticates and stores it (and forwards only what authenticated and was
+   * new); without it it can only forward blindly, under `TrackRelayLimiter` and the relay policy.
+   * The frame's ttl and header are unauthenticated, so `maxTrackHops` clamps it locally.
+   */
+  private handleTrackFrame(frame: Buffer, ttl: number): void {
+    const header = peekTrackFrameHeader(frame);
+    if (!header) return;
+    if (this.positionTrackKey) {
+      const result = this.positionTracks.ingest(frame, this.positionTrackKey);
+      if (!result.accepted) return; // authenticated knowledge: never forward invalid/replayed/stale frames
+      this.emit("track:received", result.senderTag, result.point);
+    }
+    const hops = Math.min(ttl, this.maxTrackHops);
+    // No peer identity exists at radio level, so `minTrustToRelay` (relayGateFor) cannot apply to compact frames:
+    // only the relay policy and the limiter's budget bound what an unknown radio can make this node forward.
+    if (hops < 1 || !this.relayPolicy.canRelayNow()) return;
+    if (!this.transports.some((t) => t.sendTrackFrame)) return; // don't spend budget/floor when nothing can send
+    if (!this.trackRelayLimiter.consider(header.senderTag, header.counter).forward) return;
+    for (const transport of this.transports) {
+      transport.sendTrackFrame?.(frame, hops - 1).catch(() => {});
+    }
   }
 
   /**

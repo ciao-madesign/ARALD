@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import type { SerialPortStream } from "@serialport/stream";
-import { MessageType, PRIORITY_LEVEL_COUNT, createPacket, decodePacket, encodePacket, type Packet } from "../packet.js";
+import { MessageType, PRIORITY_LEVEL_COUNT, Priority, createPacket, decodePacket, encodePacket, type Packet } from "../packet.js";
 import { PriorityQueue } from "../priority-queue.js";
+import { decodeCompactTrackFrame, encodeCompactTrackFrame, isCompactFrame } from "./compact-frame.js";
 import type { PacketHandler, PeerAddress, PeerConnectedHandler, PeerDisconnectedHandler, Transport } from "../transport.js";
 import { FragmentReassembler, MAX_FRAGMENTS_PER_MESSAGE, type Fragment } from "./simulated-link.js";
 import {
@@ -145,6 +146,9 @@ const MAX_RADIO_FRAGMENTS = MAX_FRAGMENTS_PER_MESSAGE;
 /** Same bound/rationale as `transports/tcp.ts`'s `MAX_QUEUED_SENDS_PER_PEER` (spec §57) — a single slow LoRa link (hours for a large transfer, docs/next-steps.md "ARALD Data Plane") makes a send backlog from a fast local caller even more plausible than over TCP. */
 const MAX_QUEUED_SENDS = 500;
 
+/** Cap on compact track frames queued at once (see `pendingTrackFrames`). */
+const MAX_PENDING_TRACK_FRAMES = 8;
+
 function encodeRadioFragmentHeader(msgId: Buffer, index: number, total: number): Buffer {
   const header = Buffer.alloc(4);
   header.writeUInt16BE(index, 0);
@@ -279,7 +283,9 @@ interface ActiveConnection {
 }
 
 interface QueuedSend {
-  packet: Packet;
+  /** A normal JSON packet (fragmented on transmit), or — exclusive — a ready-to-send `compactFrame` (Tracker Mode, `compact-frame.ts`). */
+  packet?: Packet;
+  compactFrame?: Buffer;
   resolve: () => void;
   reject: (err: Error) => void;
 }
@@ -299,6 +305,9 @@ export class LoraSerialSx1262Transport implements Transport {
   private readonly txTimeoutMs: number;
 
   private readonly packetHandlers: PacketHandler[] = [];
+  private readonly trackFrameHandlers: Array<(frame: Buffer, ttl: number) => void> = [];
+  /** Compact track frames waiting in `sendQueue` — capped by `MAX_PENDING_TRACK_FRAMES` so a flood of forwards can never fill the queue shared with real packets. */
+  private pendingTrackFrames = 0;
   private readonly connectedHandlers: PeerConnectedHandler[] = [];
   private readonly disconnectedHandlers: PeerDisconnectedHandler[] = [];
 
@@ -400,6 +409,7 @@ export class LoraSerialSx1262Transport implements Transport {
     while ((queued = this.sendQueue.dequeue())) {
       queued.reject(new Error("LoRa transport stopped"));
     }
+    this.pendingTrackFrames = 0;
   }
 
   private waitForStreamOpen(): Promise<void> {
@@ -473,7 +483,13 @@ export class LoraSerialSx1262Transport implements Transport {
       let next: QueuedSend | undefined;
       while ((next = this.sendQueue.dequeue())) {
         try {
-          await this.transmitPacket(next.packet);
+          if (next.compactFrame) {
+            const frame = next.compactFrame;
+            this.pendingTrackFrames--;
+            await this.withRadio(() => this.transmitFragmentBytes(frame));
+          } else {
+            await this.transmitPacket(next.packet!);
+          }
           next.resolve();
         } catch (err) {
           next.reject(err as Error);
@@ -587,6 +603,12 @@ export class LoraSerialSx1262Transport implements Transport {
   }
 
   private handleReceivedFrame(frame: Buffer): void {
+    // Compact frame (`total` field == 0, never valid for a JSON fragment): strict decode, no peer/connection needed — broadcast by nature.
+    if (isCompactFrame(frame)) {
+      const compact = decodeCompactTrackFrame(frame);
+      if (compact) for (const handler of this.trackFrameHandlers) handler(compact.trackFrame, compact.ttl);
+      return;
+    }
     if (frame.length <= RADIO_HEADER_BYTES) return; // too short to even carry a header — malformed, drop it
     const { msgId, index, total, rest } = decodeRadioFragmentHeader(frame);
 
@@ -625,6 +647,29 @@ export class LoraSerialSx1262Transport implements Transport {
     // required here (fire-and-forget), same rationale as `lora-serial.ts`'s identical call.
     this.sendHelloOnce().catch(() => {});
     for (const handler of this.connectedHandlers) handler(peerId, undefined);
+  }
+
+  /**
+   * Broadcasts one compact Tracker Mode frame (`compact-frame.ts`) — no connection to a peer
+   * required. Queued at `Priority.CONTENT` behind every higher-priority packet (SOS = EMERGENCY
+   * always goes first), at most `MAX_PENDING_TRACK_FRAMES` waiting at once; resolves when sent.
+   */
+  async sendTrackFrame(trackFrame: Buffer, ttl: number): Promise<void> {
+    if (!this.started) throw new Error("LoRa transport not started");
+    const frame = encodeCompactTrackFrame(trackFrame, ttl); // validates length/ttl
+    if (frame.length > this.mtu) throw new Error("track frame exceeds this link's MTU");
+    if (this.pendingTrackFrames >= MAX_PENDING_TRACK_FRAMES || this.sendQueue.size >= MAX_QUEUED_SENDS) {
+      throw new Error("track frame queue full");
+    }
+    this.pendingTrackFrames++;
+    await new Promise<void>((resolve, reject) => {
+      this.sendQueue.enqueue(Priority.CONTENT, { compactFrame: frame, resolve, reject });
+      this.drainSendQueue();
+    });
+  }
+
+  onTrackFrame(handler: (trackFrame: Buffer, ttl: number) => void): void {
+    this.trackFrameHandlers.push(handler);
   }
 
   onPacket(handler: PacketHandler): void {

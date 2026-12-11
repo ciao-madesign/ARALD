@@ -25,4 +25,13 @@ export interface Transport {
   onPacket(handler: PacketHandler): void;
   onPeerConnected(handler: PeerConnectedHandler): void;
   onPeerDisconnected(handler: PeerDisconnectedHandler): void;
+  /**
+   * Optional (Tracker Mode, `transports/compact-frame.ts`): broadcast one fixed-size 33-byte
+   * track frame without the JSON `Packet` envelope, no peer connection needed. Only transports
+   * with a real compact radio frame (the LoRa serial drivers) implement it — `NomadNode` calls it
+   * only when present, so it never depends on a specific transport.
+   */
+  sendTrackFrame?(trackFrame: Buffer, ttl: number): Promise<void>;
+  /** Optional counterpart of `sendTrackFrame()`: called for every well-formed compact frame received (authentication is the caller's job). */
+  onTrackFrame?(handler: (trackFrame: Buffer, ttl: number) => void): void;
 }
