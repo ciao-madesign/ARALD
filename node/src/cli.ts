@@ -261,6 +261,40 @@ async function main(): Promise<void> {
     identity = Identity.loadOrCreate(args["identity-dir"]);
   }
 
+  // Tracker Mode group key (`docs/beacon.md`): 64 hex chars = 32 bytes. Without it this node still
+  // relays compact track frames blindly but can neither read nor store them. A malformed value is
+  // fatal (never silently run without the key an operator explicitly asked for).
+  // Preferred sources are a file (`--position-track-key-file`) or the ARALD_POSITION_TRACK_KEY environment
+  // variable: a key on the command line (`--position-track-key`) is readable by every local user via `ps`.
+  let positionTrackKey: Buffer | undefined;
+  {
+    let keyHex: string | undefined;
+    if (args["position-track-key-file"] !== undefined) {
+      try {
+        keyHex = readFileSync(args["position-track-key-file"], "utf8").trim();
+      } catch (err) {
+        console.error(`--position-track-key-file could not be read: ${(err as Error).message}`);
+        process.exit(1);
+      }
+    } else if (args["position-track-key"] !== undefined) {
+      keyHex = args["position-track-key"];
+    } else if (process.env.ARALD_POSITION_TRACK_KEY !== undefined) {
+      keyHex = process.env.ARALD_POSITION_TRACK_KEY.trim();
+    }
+    if (keyHex !== undefined) {
+      if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) {
+        console.error("The position track key must be exactly 64 hex characters (32 bytes)");
+        process.exit(1);
+      }
+      positionTrackKey = Buffer.from(keyHex, "hex");
+    }
+  }
+  const exposePositionTracks = args["expose-position-tracks"] === "true";
+  if (exposePositionTracks && !positionTrackKey) {
+    console.error("--expose-position-tracks requires a position track key (--position-track-key-file, ARALD_POSITION_TRACK_KEY or --position-track-key)");
+    process.exit(1);
+  }
+
   const node = new NomadNode({
     displayName,
     identity,
@@ -274,6 +308,7 @@ async function main(): Promise<void> {
     discoveryServiceUrl: args["discovery-service-url"],
     discoveryPublicAddress: args["discovery-public-address"],
     discoveryPublicLabel: args["discovery-public-label"],
+    positionTrackKey,
   });
   node.addTransport(new TcpTransport(node.nodeId, port));
 
@@ -567,6 +602,7 @@ async function main(): Promise<void> {
       exposeLocationRegistry ||
       exposeRelayRegistry ||
       exposeEmergencyBeacons ||
+      exposePositionTracks ||
       allowRemoteContentIngest ||
       allowRemoteNodeAppendIngest ||
       allowRemoteRelayCommandIngest ||
@@ -601,6 +637,7 @@ async function main(): Promise<void> {
       exposeLocationRegistry,
       exposeRelayRegistry,
       exposeEmergencyBeacons,
+      exposePositionTracks,
       allowRemoteContentIngest,
       allowRemoteNodeAppendIngest,
       allowRemoteRelayCommandIngest,

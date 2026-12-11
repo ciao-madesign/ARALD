@@ -239,7 +239,7 @@
      Stesso pattern a schermo intero di #scanner-overlay sopra. Aperto direttamente dalla voce "Mappa"
      della barra di navigazione (Fase 4 dell'audit UX/UI) — mai da un pannello intermedio nella Home. -->
 <section id="map-overlay" hidden>
-  <div id="map-viewport"><div id="map-tiles-layer"></div><div id="map-pins-layer"></div><div id="map-relays-layer"></div><div id="map-beacons-layer"></div></div>
+  <div id="map-viewport"><div id="map-tiles-layer"></div><div id="map-pins-layer"></div><div id="map-relays-layer"></div><div id="map-beacons-layer"></div><div id="map-tracks-layer"></div></div>
   <div class="map-controls">
     <button type="button" id="map-zoom-in" aria-label="Aumenta zoom">+</button>
     <button type="button" id="map-zoom-out" aria-label="Riduci zoom">−</button>
@@ -720,6 +720,17 @@
               <p class="hint">Richieste di soccorso ricevute dalla mesh — anche da un dispositivo mai connesso direttamente a questo nodo.</p>
             </summary>
             <ul id="emergency-beacons"></ul>
+          </details>
+
+          <details class="panel" id="position-tracks-panel" hidden>
+            <summary>
+              <div class="summary-row">
+                <h2><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><use href="#icon-map-pin"></use></svg> Tracker <span class="count" id="position-tracks-count"></span></h2>
+                <svg viewBox="0 0 24 24" class="icon chevron" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+              </div>
+              <p class="hint">Percorso delle persone con il Tracker attivo, ricevuto dalla mesh. Il nome è solo un'etichetta del gruppo, non una prova di identità.</p>
+            </summary>
+            <ul id="position-tracks"></ul>
           </details>
         </div>
       </div>

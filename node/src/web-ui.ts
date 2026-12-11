@@ -1,4 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { TRACK_BATTERY_UNKNOWN, TrackFlags } from "./position-track.js";
+
+/** Most recent points of each track sent per `/api/position-tracks` response — bounds the body (256 senders x 288 stored points would be MBs, polled every few seconds by each phone). */
+const MAX_TRACK_POINTS_IN_RESPONSE = 100;
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { BodyTooLargeError, LoopbackHttpServer, readRequestBody, sendBinary, sendJson } from "./loopback-http-server.js";
@@ -158,6 +162,16 @@ export interface WebUiOptions {
    * peer via store-and-forward.
    */
   exposeEmergencyBeacons?: boolean;
+  /**
+   * Enables `GET /api/position-tracks` — the Tracker Mode history this node has authenticated
+   * (`node.positionTracks`, `docs/beacon.md`). Needs the node to have a `positionTrackKey` (otherwise
+   * the list is always empty) and, like the other operator views, a `networkPassword` (the
+   * constructor throws otherwise). Read-only: a track only ever arrives from the mesh. Off by default.
+   * **Privacy**: it serves decrypted positions to every holder of the network password, so like
+   * `exposeLocationRegistry` it belongs on a *dedicated operator node*, never on a guest-facing
+   * gateway whose password is handed to guests (the tracker group is a narrower audience).
+   */
+  exposePositionTracks?: boolean;
   /**
    * Limite ai tentativi sbagliati sulla password di rete (docs/security.md voce #143): per indirizzo, mai globale — dopo
    * `maxFailures` (default 10) password presentate e sbagliate in `windowMs` (default 10 minuti) l'indirizzo riceve `429`
@@ -1167,6 +1181,7 @@ export class WebUiServer {
   private readonly exposeLocationRegistry: boolean;
   private readonly exposeRelayRegistry: boolean;
   private readonly exposeEmergencyBeacons: boolean;
+  private readonly exposePositionTracks: boolean;
   private readonly allowRemoteContentIngest: boolean;
   private readonly allowRemoteNodeAppendIngest: boolean;
   private readonly allowRemoteRelayCommandIngest: boolean;
@@ -1221,6 +1236,10 @@ export class WebUiServer {
     this.exposeEmergencyBeacons = options.exposeEmergencyBeacons ?? false;
     if (this.exposeEmergencyBeacons && !options.networkPassword) {
       throw new Error("WebUiServer: exposeEmergencyBeacons requires a networkPassword");
+    }
+    this.exposePositionTracks = options.exposePositionTracks ?? false;
+    if (this.exposePositionTracks && !options.networkPassword) {
+      throw new Error("WebUiServer: exposePositionTracks requires a networkPassword");
     }
     this.allowRemoteContentIngest = options.allowRemoteContentIngest ?? false;
     if (this.allowRemoteContentIngest && !options.networkPassword) {
@@ -1491,6 +1510,11 @@ export class WebUiServer {
 
     if (url.pathname === "/api/relays") {
       this.handleGetRelayRegistry(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/position-tracks") {
+      this.handleGetPositionTracks(req, res);
       return;
     }
 
@@ -2588,6 +2612,50 @@ export class WebUiServer {
     }
     if (!this.authorize(req, res, this.networkPassword)) return;
     sendJson(res, 200, this.node.locationRegistry.list());
+  }
+
+  /**
+   * `GET /api/position-tracks` — Tracker Mode history (`node.positionTracks`, `docs/beacon.md`): one
+   * entry per sender tag, most recently *heard* first. `heardAgeMs` is measured on this node's own
+   * clock from the last accepted frame (immune to a wrong clock on the tracker); `latest.ageMs` is the
+   * age of the position itself (tracker clock, clamped at 0). `points` is the last
+   * `MAX_TRACK_POINTS_IN_RESPONSE` points only (the response is polled by every open phone) with the
+   * full count in `pointCount`. `senderTag` is a group-level claim, never proof of identity. Same
+   * 404-then-401 gating posture as `handleGetRelayRegistry()`, on `exposePositionTracks`.
+   */
+  private handleGetPositionTracks(req: IncomingMessage, res: ServerResponse): void {
+    if (!this.exposePositionTracks || !this.networkPassword) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+    if (!this.authorize(req, res, this.networkPassword)) return;
+    const store = this.node.positionTracks;
+    const tracks = [];
+    for (const senderTag of store.senders()) {
+      const latest = store.getLatest(senderTag);
+      const heardAgeMs = store.getHeardAgeMs(senderTag);
+      if (!latest || heardAgeMs === undefined) continue;
+      const { point, ageMs } = latest;
+      const all = store.getTrack(senderTag);
+      tracks.push({
+        senderTag,
+        heardAgeMs,
+        latest: {
+          lat: point.lat,
+          lon: point.lon,
+          timestamp: point.timestamp,
+          ageMs,
+          batteryPercent: point.batteryPercent === TRACK_BATTERY_UNKNOWN ? null : point.batteryPercent,
+          sos: (point.flags & TrackFlags.SOS) !== 0,
+          fastMode: (point.flags & TrackFlags.FAST_MODE) !== 0,
+        },
+        pointCount: all.length,
+        points: all.slice(-MAX_TRACK_POINTS_IN_RESPONSE).map((p) => ({ lat: p.lat, lon: p.lon, timestamp: p.timestamp })),
+      });
+    }
+    tracks.sort((a, b) => a.heardAgeMs - b.heardAgeMs);
+    sendJson(res, 200, tracks);
   }
 
   /**

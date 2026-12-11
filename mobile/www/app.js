@@ -837,6 +837,21 @@ async function sendRelayCommand(targetNodeId, command) {
 }
 
 /**
+ * GET /api/position-tracks (node/src/web-ui.ts) — Tracker Mode history (docs/beacon.md). 404 = not
+ * offered on this gateway (null), same graceful degradation as fetchEmergencyBeacons() below.
+ */
+async function fetchPositionTracks() {
+  const res = await fetchWithTimeout(apiUrl("/api/position-tracks"), { headers: { Authorization: "Bearer " + networkPassword } }, READ_TIMEOUT_MS);
+  if (res.status === 404) return null;
+  if (res.status === 401) {
+    handlePasswordRejected();
+    throw new Error("password di rete non valida");
+  }
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+/**
  * GET /api/emergency-beacons (node/src/web-ui.ts) — every locally-known SOS sighting, the Emergency
  * Node view (docs/beacon.md). Same graceful-degradation posture as fetchRelayRegistry() above (only
  * offered on a node with `exposeEmergencyBeacons` on — 404 there means "not offered here", returned
@@ -2812,6 +2827,58 @@ function renderEmergencyBeacons(beacons) {
   beaconSeenIds = nextSeen;
 }
 
+// ---------- Tracker Mode (docs/beacon.md) ----------
+
+let knownTracks = [];
+let trackSeenIds = new Set();
+
+/**
+ * `tracks` is `null` when GET /api/position-tracks 404s (this gateway doesn't expose Tracker history) —
+ * the panel stays hidden, same posture as renderEmergencyBeacons(). "Visto X fa" uses `heardAgeMs`, the
+ * time since the gateway last *received* a frame (its own clock), so neither a tracker nor a phone with a
+ * wrong clock shows nonsense. The name is only a group-level tag, never proof of identity.
+ */
+function renderPositionTracks(tracks) {
+  const panel = document.getElementById("position-tracks-panel");
+  knownTracks = tracks || [];
+  renderMapTracks();
+  if (tracks === null) {
+    panel.hidden = true;
+    trackSeenIds = new Set();
+    return;
+  }
+  panel.hidden = false;
+  if (isRenamePending()) return;
+  const list = document.getElementById("position-tracks");
+  document.getElementById("position-tracks-count").textContent = tracks.length > 0 ? String(tracks.length) : "";
+  if (renderEmptyIfNeeded(list, tracks, "Nessun tracker attivo.", "map-pin")) {
+    trackSeenIds = new Set();
+    return;
+  }
+  const nextSeen = new Set();
+  for (const t of tracks) {
+    nextSeen.add(t.senderTag);
+    const latest = t.latest;
+    const tags = [el("span", { className: "tag mono", textContent: latest.lat.toFixed(4) + ", " + latest.lon.toFixed(4) })];
+    if (latest.batteryPercent !== null) tags.push(el("span", { className: "tag", textContent: "batteria " + latest.batteryPercent + "%" }));
+    if (latest.fastMode) tags.push(el("span", { className: "tag", textContent: "modalità veloce" }));
+    tags.push(el("span", { className: "tag", textContent: t.pointCount + (t.pointCount === 1 ? " punto" : " punti") }));
+    const distance = targetDistanceLabel(latest.lat, latest.lon);
+    if (distance) tags.push(distanceTag(distance));
+    const li = el("li", null, [
+      el("div", { className: "row" }, [
+        el("span", { className: "row-title", textContent: (latest.sos ? "SOS · " : "") + "NODE-" + t.senderTag.slice(0, 8) }),
+        el("span", { className: "muted", textContent: "visto " + timeAgo(Date.now() - t.heardAgeMs) }),
+      ]),
+      el("div", { className: "tags" }, tags),
+    ]);
+    if (latest.sos) li.classList.add("is-urgent");
+    if (!trackSeenIds.has(t.senderTag)) li.classList.add("enter");
+    list.append(li);
+  }
+  trackSeenIds = nextSeen;
+}
+
 // ---------- bacheca / drops (docs/next-steps.md — concept credited to BitChat's mesh-local
 // BoardManager, Unlicense/public domain; see node/src/drops.ts's own doc comment) ----------
 
@@ -3891,6 +3958,7 @@ async function refreshAll() {
       locationReports,
       relays,
       emergencyBeacons,
+      positionTracks,
       mapInfoResult,
       externalDeliveryDestinations,
       discoveryDirectory,
@@ -3905,6 +3973,7 @@ async function refreshAll() {
       fetchLocationRegistry(),
       fetchRelayRegistry(),
       fetchEmergencyBeacons(),
+      fetchPositionTracks(),
       fetchMapInfo(),
       fetchJson("/api/external-delivery-destinations"),
       fetchDiscoveryDirectory(),
@@ -3921,6 +3990,7 @@ async function refreshAll() {
     renderLocationReports(locationReports);
     renderRelays(relays);
     renderEmergencyBeacons(emergencyBeacons);
+    renderPositionTracks(positionTracks);
     renderMapAvailability(mapInfoResult);
     renderExternalDeliveryDestinations(externalDeliveryDestinations);
     renderDiscoveryDirectory(discoveryDirectory);

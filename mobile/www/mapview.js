@@ -86,15 +86,18 @@ function renderMapTiles() {
   const pinsLayer = document.getElementById("map-pins-layer");
   const relaysLayer = document.getElementById("map-relays-layer");
   const beaconsLayer = document.getElementById("map-beacons-layer");
+  const tracksLayer = document.getElementById("map-tracks-layer");
   layer.textContent = "";
   if (!mapState) {
     layer.style.transform = "";
     pinsLayer.style.transform = "";
     relaysLayer.style.transform = "";
     beaconsLayer.style.transform = "";
+    tracksLayer.style.transform = "";
     renderMapPins();
     renderMapRelays();
     renderMapBeacons();
+    renderMapTracks();
     return;
   }
 
@@ -107,6 +110,7 @@ function renderMapTiles() {
   pinsLayer.style.transform = layer.style.transform;
   relaysLayer.style.transform = layer.style.transform;
   beaconsLayer.style.transform = layer.style.transform;
+  tracksLayer.style.transform = layer.style.transform;
 
   const firstTileX = Math.floor(topLeft.x / TILE_SIZE);
   const firstTileY = Math.floor(topLeft.y / TILE_SIZE);
@@ -129,6 +133,7 @@ function renderMapTiles() {
   renderMapPins();
   renderMapRelays();
   renderMapBeacons();
+  renderMapTracks();
 }
 
 /**
@@ -209,6 +214,55 @@ function renderMapBeacons() {
     icon: "alert-circle",
     title: b.message || "SOS",
   }));
+}
+
+/**
+ * Draws Tracker Mode paths (`knownTracks`, app.js's renderPositionTracks()) — polylines per sender in
+ * world-pixel space plus a pin on the latest point. A silence longer than TRACK_GAP_MS between two points
+ * breaks the line (never a straight segment across a reception gap). Same `typeof` guard as the other layers.
+ */
+const TRACK_GAP_MS = 30 * 60 * 1000;
+function renderMapTracks() {
+  const layer = document.getElementById("map-tracks-layer");
+  layer.textContent = "";
+  if (!mapState || typeof knownTracks === "undefined") return;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("width", "1");
+  svg.setAttribute("height", "1");
+  svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible";
+  for (const t of knownTracks) {
+    if (!t.points || t.points.length < 2) continue;
+    const segments = [[]];
+    let prev;
+    for (const p of t.points) {
+      if (prev && p.timestamp - prev.timestamp > TRACK_GAP_MS) segments.push([]);
+      const { x, y } = lonLatToWorldPx(p.lon, p.lat, mapState.zoom);
+      segments[segments.length - 1].push(x + "," + y);
+      prev = p;
+    }
+    for (const seg of segments) {
+      if (seg.length < 2) continue;
+      const line = document.createElementNS(NS, "polyline");
+      line.setAttribute("points", seg.join(" "));
+      line.setAttribute("class", "map-track-line" + (t.latest && t.latest.sos ? " is-sos" : ""));
+      svg.append(line);
+    }
+  }
+  layer.append(svg);
+  const pinHost = document.createElement("div");
+  layer.append(pinHost);
+  for (const t of knownTracks) {
+    if (!t.latest) continue;
+    const { x, y } = lonLatToWorldPx(t.latest.lon, t.latest.lat, mapState.zoom);
+    const pin = document.createElement("div");
+    pin.className = "map-pin map-pin-track" + (t.latest.sos ? " is-urgent" : "");
+    pin.style.left = x + "px";
+    pin.style.top = y + "px";
+    pin.title = "NODE-" + t.senderTag.slice(0, 8) + " · visto " + timeAgo(Date.now() - t.heardAgeMs);
+    pin.innerHTML = '<svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><use href="#icon-map-pin"></use></svg>';
+    pinHost.append(pin);
+  }
 }
 
 function setZoom(newZoom) {

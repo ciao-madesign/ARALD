@@ -236,6 +236,8 @@ function boundOption(value: number | undefined, fallback: number): number {
 export class PositionTrackStore {
   private readonly tracks: BoundedFifoMap<string, PositionTrackPoint[]>;
   private readonly floors: BoundedFifoMap<string, number>;
+  /** Local reception time of the last accepted frame per sender — the *receiver's* clock, unlike the point's own (sender-clock) timestamp. */
+  private readonly heard: BoundedFifoMap<string, number>;
   private readonly maxPoints: number;
   private readonly maxAgeMs: number;
   private readonly maxFutureSkewMs: number;
@@ -250,6 +252,7 @@ export class PositionTrackStore {
     const evictionScore = trustRank ? (senderTag: string) => trustRank(senderTag) : undefined;
     this.tracks = new BoundedFifoMap({ maxSize: boundOption(options.maxSenders, DEFAULT_MAX_SENDERS), evictionScore });
     this.floors = new BoundedFifoMap({ maxSize: boundOption(options.maxCounterEntries, DEFAULT_MAX_COUNTER_ENTRIES), evictionScore });
+    this.heard = new BoundedFifoMap({ maxSize: boundOption(options.maxSenders, DEFAULT_MAX_SENDERS), evictionScore });
   }
 
   /** Decodes `frame` under `key` and, if valid, fresh, in-window and not a replay, adds it to that sender's track. */
@@ -278,6 +281,8 @@ export class PositionTrackStore {
     while (points.length > this.maxPoints) points.shift();
     this.tracks.delete(senderTag);
     this.tracks.set(senderTag, points);
+    this.heard.delete(senderTag);
+    this.heard.set(senderTag, now);
     return { accepted: true, senderTag, point: { ...point } };
   }
 
@@ -304,6 +309,12 @@ export class PositionTrackStore {
     const points = this.pruned(senderTag);
     const point = points?.[points.length - 1];
     return point ? { point: { ...point }, ageMs: Math.max(0, this.now() - point.timestamp) } : undefined;
+  }
+
+  /** How long ago (local clock) the last accepted frame from `senderTag` arrived — what "visto X minuti fa" should mean; immune to a wrong clock on the tracker. */
+  getHeardAgeMs(senderTag: string): number | undefined {
+    const at = this.heard.get(senderTag);
+    return at === undefined ? undefined : Math.max(0, this.now() - at);
   }
 
   /** Every sender tag with at least one non-expired point (expired ones are dropped as part of this call). */

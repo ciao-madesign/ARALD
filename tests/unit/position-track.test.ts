@@ -317,3 +317,27 @@ describe("PositionTrackStore", () => {
     expect(s.getTrack(TAG).length).toBeLessThanOrEqual(288); // NaN did not remove the per-sender bound
   });
 });
+
+describe("PositionTrackStore.getHeardAgeMs", () => {
+  it("measures reception time on the local clock, independent of the point's own timestamp", () => {
+    let t = 1_000_000_000_000;
+    const store = new PositionTrackStore({ now: () => t });
+    const key = Buffer.alloc(32, 1);
+    const frame = encodeTrackFrame({ key, senderTag: "aabbccddeeff", counter: 1, point: { lat: 1, lon: 2, timestamp: t - 3_600_000, batteryPercent: 50, flags: 0 } });
+    expect(store.getHeardAgeMs("aabbccddeeff")).toBeUndefined();
+    expect(store.ingest(frame, key).accepted).toBe(true);
+    t += 90_000;
+    expect(store.getHeardAgeMs("aabbccddeeff")).toBe(90_000);
+    expect(store.getLatest("aabbccddeeff")!.ageMs).toBe(3_600_000 + 90_000);
+  });
+  it("a rejected frame never refreshes it", () => {
+    let t = 1_000_000_000_000;
+    const store = new PositionTrackStore({ now: () => t });
+    const key = Buffer.alloc(32, 1);
+    const frame = encodeTrackFrame({ key, senderTag: "aabbccddeeff", counter: 5, point: { lat: 1, lon: 2, timestamp: t, batteryPercent: 50, flags: 0 } });
+    store.ingest(frame, key);
+    t += 60_000;
+    expect(store.ingest(frame, key)).toEqual({ accepted: false, reason: "replay" });
+    expect(store.getHeardAgeMs("aabbccddeeff")).toBe(60_000);
+  });
+});
