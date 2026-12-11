@@ -116,7 +116,7 @@ const DEFAULT_BANDWIDTH_HZ = 125_000;
 const DEFAULT_SPREADING_FACTOR = 7;
 const DEFAULT_CODING_RATE_DENOMINATOR = 5;
 const DEFAULT_TX_POWER_DBM = 14;
-const DEFAULT_MTU = 200;
+export const DEFAULT_MTU = 200;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 2000;
 const DEFAULT_POLL_INTERVAL_MS = 20;
@@ -139,7 +139,7 @@ const ALL_IRQ_MASK = IrqFlag.TX_DONE | IrqFlag.RX_DONE | IrqFlag.HEADER_ERROR | 
  * detail" posture `sx126x-bridge-protocol.ts` already applies to its own
  * framing.
  */
-const RADIO_HEADER_BYTES = 8;
+export const RADIO_HEADER_BYTES = 8;
 const MAX_RADIO_FRAGMENTS = MAX_FRAGMENTS_PER_MESSAGE;
 
 /** Same bound/rationale as `transports/tcp.ts`'s `MAX_QUEUED_SENDS_PER_PEER` (spec §57) — a single slow LoRa link (hours for a large transfer, docs/next-steps.md "ARALD Data Plane") makes a send backlog from a fast local caller even more plausible than over TCP. */

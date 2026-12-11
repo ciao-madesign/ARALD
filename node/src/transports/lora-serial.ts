@@ -108,7 +108,7 @@ const DEFAULT_FREQUENCY_HZ = 868_100_000;
 const DEFAULT_BANDWIDTH_HZ = 125_000;
 const DEFAULT_SPREADING_FACTOR = 7;
 const DEFAULT_CODING_RATE_DENOMINATOR = 5;
-const DEFAULT_MTU = 200;
+export const DEFAULT_MTU = 200;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 2000;
 const DEFAULT_POLL_INTERVAL_MS = 20;
@@ -137,7 +137,7 @@ const FIFO_BASE_ADDR = 0x00;
  * `transmitPacket()` still asserts against it explicitly rather than
  * silently wrapping a second time if that bound ever changes.
  */
-const RADIO_HEADER_BYTES = 8;
+export const RADIO_HEADER_BYTES = 8;
 /**
  * `transmitPacket()`'s sender-side cap is `MAX_FRAGMENTS_PER_MESSAGE`
  * itself (imported from `simulated-link.ts`), not the wire encoding's own

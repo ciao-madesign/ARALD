@@ -4,5 +4,5 @@
     "strict": true, "noEmit": true, "skipLibCheck": true, "resolveJsonModule": true, "noUncheckedIndexedAccess": false, "types": []
   },
   "include": ["./*.ts", "../scenario-model/*.ts"],
-  "exclude": ["../scenario-model/cli.ts"]
+  "exclude": ["../scenario-model/cli.ts", "../scenario-model/tracker.ts", "../scenario-model/tracker-cli.ts"]
 }

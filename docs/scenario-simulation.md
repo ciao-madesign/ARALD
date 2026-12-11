@@ -1714,3 +1714,120 @@ Stato al termine dello Scenario 5. Va aggiornato a ogni estensione del motore. L
 ## 20. Come estendere
 
 Un nuovo scenario è un file accanto a `tools/scenario-model/valle-maira.ts` che esporta un oggetto `Scenario` (`tools/scenario-model/scenario.ts`: nodi con traiettorie, ambienti, messaggi, varianti, eventuale perdita dipendente dal tempo) e si registra in `cli.ts`; `model.ts` resta invariato. Parametri da riga di comando: `--scenario valle-maira|alpino-frammentato|eolie|atacama|kampala`, `--max-sf`, `--horizon-h`, `--policy custody|epidemic`. Uno scenario su territorio reale fornisce un `Terrain` negli ambienti e `shortRangeModel: "budget"`. Una configurazione salvata nel formato del tool si valuta con `--config <file.json>` (aggiungi `--json` per l'output strutturato); esempi in `tools/scenario-model/examples/` (Eolie, Atacama con `"regulatory": "au915"`, Kampala con l'altezza di installazione dei dispositivi). Uno scenario fuori dall'Europa indica i propri profili con `regulatoryProfiles`; il terreno sintetico generico (altopiano, coni, creste) si costruisce con `syntheticLandscape`.
+
+
+## 21. Tracker Mode — airtime, duty-cycle e contesa del canale (tappa 3, 11 dicembre 2026)
+
+**Domanda**: quanto del budget di duty-cycle consuma un aggiornamento di posizione del Tracker Mode (`docs/beacon.md`, "Tracker Mode — specifica"), nei formati sul filo candidati, e cosa resta all'SOS? **Strumento**: `npm run tracker-airtime` (`tools/scenario-model/tracker.ts` + `tracker-cli.ts`, test in `tests/unit/scenario-model-tracker.test.ts`). Non simula la mesh: sono funzioni pure sopra `loraTimeOnAir()` e i profili EU868 di `model.ts`.
+
+**Ipotesi**: il `Packet` JSON usato come confronto è **minimo e sintetico** (un solo campo base64; un pacchetto Tracker reale sarebbe più grande, quindi la cifra del JSON è un limite inferiore); BW 125 kHz, CR 4/5, preambolo 8, header esplicito, CRC (`DEFAULT_PHY`); frame del Tracker da 33 byte (`position-track.ts`); la dimensione del `Packet` JSON è **misurata costruendo un pacchetto reale** (`node/src/packet.ts`) e frammentandolo come `lora-serial-sx1262.ts` (MTU 200, intestazione radio 8 byte) — non una cifra scritta a mano; riserva all'SOS = 50% del duty-cycle (parametro di progetto, **da tarare**, non una decisione); sensibilità SX1262 = i valori tipici già in `model.ts` (non verificati in questo ambiente). Il «frame compatto» ha due varianti di framing (8 byte = stessa intestazione del driver, stima prudente; 1 byte = solo un marcatore di tipo).
+
+### Formati sul filo
+
+| Formato | Byte del messaggio | Frame radio (byte) |
+|---|---:|---|
+| Packet JSON (attuale) | 258 | 200 + 74 |
+| Frame compatto (+8 B di framing) | 41 | 41 |
+| Frame compatto (+1 B di framing) | 34 | 34 |
+
+### Packet JSON (attuale) — EU868 g1 (868,0-868,6 MHz) 14 dBm ERP / 1% (riserva SOS 50%, quota Tracker 50% del duty-cycle)
+
+| SF | Airtime/aggiornamento (s) | Duty a 5 min | Entra a 5 min? | Intervallo minimo (s) | Perdita di percorso max (dB) |
+|---:|---:|---:|:---:|---:|---:|
+| 7 | 0,451 | 0,15% | sì | 90 | 138,0 |
+| 8 | 0,800 | 0,27% | sì | 160 | 141,0 |
+| 9 | 1,436 | 0,48% | sì | 287 | 143,5 |
+| 10 | 2,626 | 0,88% | **NO** | 525 | 146,0 |
+| 11 | 5,743 | 1,91% | **NO** | 1149 | 148,5 |
+| 12 | 10,338 | 3,45% | **NO** | 2068 | 151,0 |
+
+### Frame compatto (+8 B di framing) — EU868 g1 (868,0-868,6 MHz) 14 dBm ERP / 1% (riserva SOS 50%, quota Tracker 50% del duty-cycle)
+
+| SF | Airtime/aggiornamento (s) | Duty a 5 min | Entra a 5 min? | Intervallo minimo (s) | Perdita di percorso max (dB) |
+|---:|---:|---:|:---:|---:|---:|
+| 7 | 0,087 | 0,029% | sì | 17 | 138,0 |
+| 8 | 0,154 | 0,051% | sì | 31 | 141,0 |
+| 9 | 0,288 | 0,096% | sì | 58 | 143,5 |
+| 10 | 0,535 | 0,18% | sì | 107 | 146,0 |
+| 11 | 1,151 | 0,38% | sì | 230 | 148,5 |
+| 12 | 2,138 | 0,71% | **NO** | 428 | 151,0 |
+
+### Frame compatto (+1 B di framing) — EU868 g1 (868,0-868,6 MHz) 14 dBm ERP / 1% (riserva SOS 50%, quota Tracker 50% del duty-cycle)
+
+| SF | Airtime/aggiornamento (s) | Duty a 5 min | Entra a 5 min? | Intervallo minimo (s) | Perdita di percorso max (dB) |
+|---:|---:|---:|:---:|---:|---:|
+| 7 | 0,077 | 0,026% | sì | 15 | 138,0 |
+| 8 | 0,134 | 0,045% | sì | 27 | 141,0 |
+| 9 | 0,247 | 0,082% | sì | 49 | 143,5 |
+| 10 | 0,453 | 0,15% | sì | 91 | 146,0 |
+| 11 | 0,987 | 0,33% | sì | 197 | 148,5 |
+| 12 | 1,810 | 0,60% | **NO** | 362 | 151,0 |
+
+### Packet JSON (attuale) — EU868 g3 (869,4-869,65 MHz) 27 dBm ERP / 10% (riserva SOS 50%, quota Tracker 50% del duty-cycle)
+
+| SF | Airtime/aggiornamento (s) | Duty a 5 min | Entra a 5 min? | Intervallo minimo (s) | Perdita di percorso max (dB) |
+|---:|---:|---:|:---:|---:|---:|
+| 7 | 0,451 | 0,15% | sì | 9,02 | 151,0 |
+| 8 | 0,800 | 0,27% | sì | 16 | 154,0 |
+| 9 | 1,436 | 0,48% | sì | 29 | 156,5 |
+| 10 | 2,626 | 0,88% | sì | 53 | 159,0 |
+| 11 | 5,743 | 1,91% | sì | 115 | 161,5 |
+| 12 | 10,338 | 3,45% | sì | 207 | 164,0 |
+
+### Frame compatto (+8 B di framing) — EU868 g3 (869,4-869,65 MHz) 27 dBm ERP / 10% (riserva SOS 50%, quota Tracker 50% del duty-cycle)
+
+| SF | Airtime/aggiornamento (s) | Duty a 5 min | Entra a 5 min? | Intervallo minimo (s) | Perdita di percorso max (dB) |
+|---:|---:|---:|:---:|---:|---:|
+| 7 | 0,087 | 0,029% | sì | 1,75 | 151,0 |
+| 8 | 0,154 | 0,051% | sì | 3,08 | 154,0 |
+| 9 | 0,288 | 0,096% | sì | 5,75 | 156,5 |
+| 10 | 0,535 | 0,18% | sì | 11 | 159,0 |
+| 11 | 1,151 | 0,38% | sì | 23 | 161,5 |
+| 12 | 2,138 | 0,71% | sì | 43 | 164,0 |
+
+### Modalità «spostamenti veloci»: intervallo più corto che entra nella quota Tracker (EU868 g1, formato compatto +8 B)
+
+| SF | Intervallo minimo con riserva SOS 50% (s) | Con riserva SOS 30% (s) | Con tutto il duty-cycle (s) |
+|---:|---:|---:|---:|
+| 7 | 17 | 12 | 8,73 |
+| 8 | 31 | 22 | 15 |
+| 9 | 58 | 41 | 29 |
+| 10 | 107 | 76 | 53 |
+| 11 | 230 | 164 | 115 |
+| 12 | 428 | 305 | 214 |
+
+### Contesa del canale: probabilità che un aggiornamento NON collida (ALOHA puro, un canale, un SF, formato compatto +8 B, intervallo 5 min)
+
+| Tracker nella stessa area | SF7 | SF9 | SF12 |
+|---:|---:|---:|---:|
+| 5 | 99,77% | 99,24% | 94,46% |
+| 20 | 98,90% | 96,42% | 76,27% |
+| 50 | 97,19% | 91,03% | 49,74% |
+| 100 | 94,40% | 82,70% | 24,39% |
+
+Stessa tabella con intervallo di 60 s (modalità veloce):
+
+| Tracker nella stessa area | SF7 | SF9 | SF12 |
+|---:|---:|---:|---:|
+| 5 | 98,84% | 96,24% | 75,20% |
+| 20 | 94,62% | 83,34% | 25,82% |
+| 50 | 86,71% | 62,50% | 3,04% |
+| 100 | 74,97% | 38,69% | 0,086% |
+
+### Cosa dicono i numeri
+
+1. **Col `Packet` JSON attuale il Tracker non è praticabile ai SF alti.** 33 byte di dati diventano 258 byte (due frame radio, 200 + 74): a SF12 sono **10,3 s per aggiornamento, 3,45% di duty-cycle a 5 minuti** — oltre il limite dell'1% anche senza alcuna riserva per l'SOS. Con la riserva del 50% il JSON entra a 5 minuti solo fino a SF9; SF10 (0,88%) già no. Conferma e precisa la stima grezza della specifica (~10 s, ~3%).
+2. **Il frame compatto (41 byte con 8 di framing) abbatte l'airtime di circa 5× (4,8× a SF12, 5,2× a SF7)**: 0,087 s a SF7, 2,14 s a SF12. A 5 minuti e con riserva SOS al 50% entra fino a **SF11**; **a SF12 no** (0,71% contro lo 0,5% disponibile) — l'intervallo minimo lì è ~7 minuti (428 s) con riserva al 50%, poco più di 5 minuti (305 s, quindi ancora fuori dai 300 s) con riserva al 30%, ~3,5 minuti (214 s) usando tutto il duty-cycle. La specifica «5 minuti fissi» regge quindi fino a SF11; a SF12 l'intervallo va **calcolato**, non fissato.
+3. **La modalità «spostamenti veloci» non può avere un intervallo fisso**: con riserva SOS al 50% il minimo è 17 s a SF7, 58 s a SF9, 107 s a SF10, 428 s a SF12. Un «60 secondi» è valido solo fino a SF9. L'intervallo effettivo deve essere `max(richiesto, minimo(SF))`, e l'avviso deve dire all'utente quale SF/intervallo sta davvero ottenendo — oppure rifiutare la modalità a SF alto.
+4. **La contesa del canale sostanzia l'avviso sui contro** (ALOHA puro, un canale e un SF — pessimista): a 5 minuti e SF12, con 50 tracker nella stessa area solo il 50% degli aggiornamenti arriva; in modalità veloce a 60 s e SF12, con 20 tracker ne arriva il 26%, con 50 il 3%. A SF7 la stessa area regge (87% con 50 tracker a 60 s) — il problema è l'airtime lungo, non il numero di dispositivi di per sé. Un'area affollata dovrebbe quindi sconsigliare la modalità veloce.
+5. **Il costo dello scendere di SF è la portata**: la perdita di percorso tollerabile va da 138 dB (SF7) a 151 dB (SF12) su g1 — 13 dB. In spazio libero (esponente 2) sarebbero oltre 4× di distanza, ma nei terreni reali del modello (esponente maggiore, antenne basse, margine di fading) il rapporto è molto minore; la cifra è una **differenza relativa tra SF**, non una portata. I luoghi dove il Tracker serve di più (montagna, valli) sono proprio quelli che spingono verso SF alti, cioè dove il duty-cycle morde.
+6. **La sotto-banda g3 (869,4-869,65 MHz, 10%) toglie il vincolo**: ogni SF entra a 5 minuti anche col JSON. Non è una decisione — la scelta della sotto-banda è un punto aperto di `docs/compliance.md`/`docs/beacon.md` («Conformità normativa») e g3 ha ERP e antenna da valutare — ma è un'informazione utile per quella scelta.
+
+### Limiti di questo modello
+
+- **Una sola trasmissione per aggiornamento, nessun inoltro — e il budget è condiviso**: ogni hop di relay ritrasmette il frame e occupa di nuovo il canale nella sua zona, e **una Card in Beacon+Relay (il profilo predefinito) paga l'inoltro dei frame altrui con lo stesso duty-cycle legale** con cui trasmette i propri. Le quote del Tracker qui sopra (100% o 50% del duty-cycle) sono quindi **un massimo teorico**: la quota realmente disponibile è quella che resta dopo inoltro, SOS di altri e frame di controllo, e la conclusione «entra fino a SF11» vale per un dispositivo che **non** inoltra. La contesa reale è inoltre più alta della tabella ALOHA, che conta solo gli originatori. Né l'inoltro né la sua quota sono modellati.
+- ALOHA puro: un canale, un SF, nessun effetto cattura, nessun «listen before talk». EU868 ha più canali e gli SF sono quasi ortogonali: la realtà è meno severa, ma non è stato quantificato.
+- Nessun ACK né ritrasmissione (il Tracker non li prevede); nessun duty-cycle del *ricevitore* o del gateway.
+- La riserva SOS del 50% è un'ipotesi di lavoro; la dimensione reale di un SOS (JSON firmato Ed25519, più frammenti) non è stata inclusa — lo spazio lasciato «all'SOS» è espresso solo come quota di tempo, non come numero di SOS trasmissibili all'ora.
+- Il budget di duty-cycle è trattato come media sul lungo periodo; la finestra regolatoria (1 h) e il burst iniziale a token bucket del modello di rete non sono applicati qui.
+- Sensibilità del ricevitore e formula di time-on-air: da datasheet/AN Semtech ricostruiti, non verificati contro hardware reale in questo ambiente (come tutto `model.ts`).

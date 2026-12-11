@@ -81,7 +81,7 @@ arald/
 ├─ node/src/        arald-node: il runtime di rete (unico package con codice reale)
 ├─ tests/           unit/, integration/, network/ (vitest)
 ├─ tools/simulator/ simulatore di rete a scala (usato anche da `npm run simulate`)
-├─ tools/scenario-model/ modello teorico parametrico per scenario (fisica radio + mobilità + code, nessun NomadNode reale) — `npm run scenario-model`, vedi docs/scenario-simulation.md
+├─ tools/scenario-model/ modello teorico parametrico per scenario (fisica radio + mobilità + code, nessun NomadNode reale) — `npm run scenario-model`, vedi docs/scenario-simulation.md; `tracker.ts`+`tracker-cli.ts` (`npm run tracker-airtime`) analizzano airtime/duty-cycle/contesa del Tracker Mode, §21
 ├─ tools/network-design/ pagina interattiva del Network Design Tool (interfaccia sul motore di tools/scenario-model/, un solo file HTML, `npm run design-tool:build`) — vedi docs/network-design-tool.md; ospitata anche dal Mirror Portal dietro login come copia generata `mirror-portal/design-tool/` (`npm run design-tool:mirror-sync`, da rilanciare e committare dopo ogni modifica al tool, al motore o ai pacchetti) — vedi docs/emergency-portal.md, «Quattordicesimo pezzo»
 ├─ tools/map-data/  preparazione dei pacchetti di terreno reale (quota SRTM + suolo ESA WorldCover) per il motore e la pagina del tool — `npm run map-data`, vedi docs/real-maps.md; i pacchetti pronti stanno in tools/network-design/data/
 ├─ gateway/local-services/  gateway servizi locali (ex gateway/nomad/, rinominata 30 settembre 2026): KiwixGateway, AiGateway, NewsGateway, TranslateGateway, InternetGateway, FlatnotesGateway — mockato, non nel workspace npm
@@ -183,6 +183,7 @@ npx tsc --noEmit -p node/tsconfig.json         # typecheck senza emettere output
 npm run build -w node                          # build del package node/
 npm run dev -w node -- --id A --port 9001      # avvia un nodo (aggiungi --web-port 8080 per l'UI web)
 npm run simulate -- --nodes 50 --topology random  # simulatore di rete a scala
+npm run tracker-airtime                        # tabelle di airtime/duty-cycle/contesa del Tracker Mode (docs/scenario-simulation.md §21)
 npm run hub -- --port 8420                     # avvia la ARALD Hub Management API (aggiungi --fake-docker senza Docker reale)
 npm run whatsapp-relay -- --config relay.json  # avvia il relay WhatsApp per "consegna esterna differita" (aggiungi --fake-whatsapp senza credenziali Meta reali)
 npm run email-relay -- --config relay.json     # avvia il relay email per "consegna esterna differita" (aggiungi --fake-smtp senza un vero server SMTP)
