@@ -15,6 +15,9 @@ import { MAX_DEVICE_CLASS_LENGTH } from "./encryption.js";
 import { resolveDataDir } from "./data-dir.js";
 import { loadOrCreatePortableConfig } from "./portable-config.js";
 import { openInBrowser } from "./open-browser.js";
+import { TrackerController } from "./tracker-controller.js";
+import { loraAirtimeS, DEFAULT_LORA_AIRTIME_PHY } from "./lora-airtime.js";
+import { COMPACT_FRAME_TRACK_BYTES } from "./transports/compact-frame.js";
 import {
   MAX_EXTERNAL_DELIVERY_DESTINATION_ID_LENGTH,
   MAX_EXTERNAL_DELIVERY_LABEL_LENGTH,
@@ -290,6 +293,15 @@ async function main(): Promise<void> {
     }
   }
   const exposePositionTracks = args["expose-position-tracks"] === "true";
+  const enableTracker = args["enable-tracker"] === "true";
+  if (enableTracker && !args["lora-serial-port"]) {
+    console.error("--enable-tracker requires --lora-serial-port: without a LoRa radio there is nothing to send the track on");
+    process.exit(1);
+  }
+  if (enableTracker && !positionTrackKey) {
+    console.error("--enable-tracker requires a position track key (--position-track-key-file, ARALD_POSITION_TRACK_KEY or --position-track-key)");
+    process.exit(1);
+  }
   if (exposePositionTracks && !positionTrackKey) {
     console.error("--expose-position-tracks requires a position track key (--position-track-key-file, ARALD_POSITION_TRACK_KEY or --position-track-key)");
     process.exit(1);
@@ -603,6 +615,7 @@ async function main(): Promise<void> {
       exposeRelayRegistry ||
       exposeEmergencyBeacons ||
       exposePositionTracks ||
+      enableTracker ||
       allowRemoteContentIngest ||
       allowRemoteNodeAppendIngest ||
       allowRemoteRelayCommandIngest ||
@@ -630,6 +643,26 @@ async function main(): Promise<void> {
       }
     }
 
+    // Tracker Mode: stessi parametri radio del driver LoRa configurato (airtime del frame compatto a SF scelto, BW 125 salvo --lora-bandwidth-hz)
+    const trackerController = enableTracker
+      ? new TrackerController({
+          publish: (point) => node.publishPositionTrack(point),
+          session: {
+            airtimeS: loraAirtimeS(
+              COMPACT_FRAME_TRACK_BYTES,
+              Number.isInteger(Number(args["lora-spreading-factor"])) && Number(args["lora-spreading-factor"]) >= 6 && Number(args["lora-spreading-factor"]) <= 12 ? Number(args["lora-spreading-factor"]) : 7,
+              {
+                ...DEFAULT_LORA_AIRTIME_PHY,
+                ...(Number(args["lora-bandwidth-hz"]) > 0 ? { bandwidthHz: Number(args["lora-bandwidth-hz"]) } : {}),
+                ...(Number.isInteger(Number(args["lora-coding-rate-denominator"])) && Number(args["lora-coding-rate-denominator"]) >= 5 && Number(args["lora-coding-rate-denominator"]) <= 8
+                  ? { codingRateDenom: Number(args["lora-coding-rate-denominator"]) }
+                  : {}),
+              },
+            ),
+          },
+        })
+      : undefined;
+
     webUi = new WebUiServer(node, {
       port: Number(args["web-port"]),
       host: args["web-host"],
@@ -638,6 +671,7 @@ async function main(): Promise<void> {
       exposeRelayRegistry,
       exposeEmergencyBeacons,
       exposePositionTracks,
+      trackerController,
       allowRemoteContentIngest,
       allowRemoteNodeAppendIngest,
       allowRemoteRelayCommandIngest,

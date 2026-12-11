@@ -852,6 +852,36 @@ async function fetchPositionTracks() {
 }
 
 /**
+ * GET /api/tracker (node/src/web-ui.ts) — stato del proprio Tracker Mode (docs/beacon.md). 404 = non
+ * offerto da questo gateway (null), stessa degradazione di fetchPositionTracks().
+ */
+async function fetchTrackerStatus() {
+  const res = await fetchWithTimeout(apiUrl("/api/tracker"), { headers: { Authorization: "Bearer " + networkPassword } }, READ_TIMEOUT_MS);
+  if (res.status === 404) return null;
+  if (res.status === 401) {
+    handlePasswordRejected();
+    throw new Error("password di rete non valida");
+  }
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+async function postTracker(body) {
+  const res = await fetchWithTimeout(
+    apiUrl("/api/tracker"),
+    { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + networkPassword }, body: JSON.stringify(body) },
+    READ_TIMEOUT_MS,
+  );
+  if (res.status === 401) {
+    handlePasswordRejected();
+    throw new Error("password di rete non valida");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+  return data;
+}
+
+/**
  * GET /api/emergency-beacons (node/src/web-ui.ts) — every locally-known SOS sighting, the Emergency
  * Node view (docs/beacon.md). Same graceful-degradation posture as fetchRelayRegistry() above (only
  * offered on a node with `exposeEmergencyBeacons` on — 404 there means "not offered here", returned
@@ -1270,6 +1300,12 @@ function finishTour() {
   if (onDone) onDone();
 }
 
+document.getElementById("tracker-start").addEventListener("click", startTracker);
+document.getElementById("tracker-stop").addEventListener("click", stopTracker);
+document.getElementById("tracker-fast").addEventListener("change", (e) => {
+  document.getElementById("tracker-fast-box").hidden = !e.target.checked;
+  if (!e.target.checked) document.getElementById("tracker-fast-ack").checked = false;
+});
 document.getElementById("tour-skip").addEventListener("click", finishTour);
 document.getElementById("tour-next").addEventListener("click", () => {
   if (tourIndex < tourSteps.length - 1) {
@@ -1691,6 +1727,7 @@ document.getElementById("wifi-provisioning-send").addEventListener("click", asyn
 });
 
 document.getElementById("forget-network").addEventListener("click", () => {
+  stopTrackerPush();
   localStorage.removeItem(STORAGE_KEY_URL);
   localStorage.removeItem(STORAGE_KEY_PASSWORD);
   gatewayUrl = "";
@@ -1713,6 +1750,7 @@ document.getElementById("forget-network").addEventListener("click", () => {
  * Wi-Fi network's password changes: it asks you to rejoin, it doesn't forget the network itself.
  */
 function handlePasswordRejected() {
+  stopTrackerPush();
   networkPassword = "";
   localStorage.removeItem(STORAGE_KEY_PASSWORD);
   showSetupScreen("La password di rete non è più valida. Reinseriscila.");
@@ -2879,6 +2917,119 @@ function renderPositionTracks(tracks) {
   trackSeenIds = nextSeen;
 }
 
+// ---------- Il mio Tracker (docs/beacon.md, decisioni 2-4) ----------
+
+const TRACKER_POSITION_PUSH_MS = 30_000;
+let trackerPushTimer = null;
+
+/** Testo italiano per ogni avviso del tracker: la persona deve sempre sapere perché si è fermato o ha cambiato frequenza. */
+function trackerNoticeText(n) {
+  switch (n.kind) {
+    case "started": return "Tracker avviato" + (n.fastMode ? " in modalità veloce" : "") + (n.sos ? " (SOS)" : "") + ".";
+    case "sos-joined": return "SOS inviato: il tracker trasmette subito e resta attivo almeno 6 ore.";
+    case "stopped":
+      if (n.reason === "position-source-lost") return "Tracker FERMATO: posizione del telefono non disponibile (Bluetooth o GPS caduti). Riattivalo a mano.";
+      if (n.reason === "expired") return "Tracker terminato: durata scaduta.";
+      return "Tracker fermato.";
+    case "fast-mode-suspended": return "Modalità veloce sospesa: tempo radio esaurito, si torna a un invio ogni 5 minuti.";
+    case "interval-limited": return "Frequenza limitata a un invio ogni " + Math.round(n.effectiveMs / 1000) + " s: è il minimo sostenibile con la radio attuale.";
+    case "budget-exhausted": return "Tempo radio esaurito per ora: gli invii riprendono appena si libera.";
+    case "send-failing": return "Gli invii non vanno a buon fine: la posizione NON sta arrivando a nessuno.";
+    default: return "Avviso del tracker.";
+  }
+}
+
+function stopTrackerPush() {
+  if (trackerPushTimer) clearInterval(trackerPushTimer);
+  trackerPushTimer = null;
+}
+
+function setTrackerError(text) {
+  const box = document.getElementById("tracker-error");
+  box.textContent = text;
+  box.hidden = !text;
+}
+
+/** Legge il GPS e lo spinge al nodo; lancia se non riesce (chi avvia a mano deve vederlo subito). */
+async function pushTrackerPositionStrict() {
+  const { lat, lon } = await getCurrentPosition();
+  await postTracker({ action: "position", lat, lon });
+}
+
+async function pushTrackerPosition() {
+  try {
+    await pushTrackerPositionStrict();
+  } catch {
+    // dal timer: il nodo se ne accorge da solo e ferma il tracker con un avviso
+  }
+}
+
+function renderTracker(status) {
+  const panel = document.getElementById("tracker-panel");
+  if (status === null) {
+    panel.hidden = true;
+    stopTrackerPush();
+    return;
+  }
+  panel.hidden = false;
+  document.getElementById("tracker-state").textContent = status.active
+    ? "Attivo" + (status.fastMode ? " (veloce)" : "") + " fino alle " + new Date(status.endsAt).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
+    : "Spento";
+  document.getElementById("tracker-start").hidden = status.active;
+  document.getElementById("tracker-stop").hidden = !status.active;
+  document.getElementById("tracker-config").hidden = status.active;
+  const warnings = document.getElementById("tracker-fast-warnings");
+  if (warnings.childElementCount === 0) for (const w of status.fastModeWarnings) warnings.append(el("li", { textContent: w }));
+  const list = document.getElementById("tracker-notices");
+  list.replaceChildren();
+  for (const item of status.notices.slice(-5).reverse()) {
+    const li = el("li", { textContent: trackerNoticeText(item.notice) });
+    if (item.notice.kind === "stopped" && item.notice.reason === "position-source-lost") li.classList.add("is-urgent");
+    list.append(li);
+  }
+  if (status.active && !trackerPushTimer) {
+    void pushTrackerPosition();
+    trackerPushTimer = setInterval(pushTrackerPosition, TRACKER_POSITION_PUSH_MS);
+  } else if (!status.active) {
+    stopTrackerPush();
+  }
+}
+
+async function startTracker() {
+  const fast = document.getElementById("tracker-fast").checked;
+  const ack = document.getElementById("tracker-fast-ack").checked;
+  const hours = Number(document.getElementById("tracker-duration").value);
+  setTrackerError("");
+  if (fast && !ack) {
+    setTrackerError("Per la modalità veloce conferma di aver letto gli avvisi.");
+    return;
+  }
+  const startButton = document.getElementById("tracker-start");
+  startButton.disabled = true;
+  try {
+    try {
+      await pushTrackerPositionStrict(); // senza posizione non si parte: errore chiaro invece di un avvio che si spegne subito
+    } catch {
+      setTrackerError("Posizione non disponibile: controlla che il GPS sia attivo e il permesso concesso, poi riprova.");
+      return;
+    }
+    renderTracker(await postTracker({ action: "start", durationMs: hours * 3600_000, fastMode: fast, acknowledgedFastModeWarnings: ack }));
+  } catch (err) {
+    setTrackerError("Impossibile avviare il tracker: " + err.message);
+  } finally {
+    startButton.disabled = false;
+  }
+}
+
+async function stopTracker() {
+  setTrackerError("");
+  try {
+    renderTracker(await postTracker({ action: "stop" }));
+  } catch (err) {
+    setTrackerError("Impossibile fermare il tracker: " + err.message);
+  }
+}
+
 // ---------- bacheca / drops (docs/next-steps.md — concept credited to BitChat's mesh-local
 // BoardManager, Unlicense/public domain; see node/src/drops.ts's own doc comment) ----------
 
@@ -3959,6 +4110,7 @@ async function refreshAll() {
       relays,
       emergencyBeacons,
       positionTracks,
+      trackerStatus,
       mapInfoResult,
       externalDeliveryDestinations,
       discoveryDirectory,
@@ -3974,6 +4126,7 @@ async function refreshAll() {
       fetchRelayRegistry(),
       fetchEmergencyBeacons(),
       fetchPositionTracks(),
+      fetchTrackerStatus(),
       fetchMapInfo(),
       fetchJson("/api/external-delivery-destinations"),
       fetchDiscoveryDirectory(),
@@ -3991,6 +4144,7 @@ async function refreshAll() {
     renderRelays(relays);
     renderEmergencyBeacons(emergencyBeacons);
     renderPositionTracks(positionTracks);
+    renderTracker(trackerStatus);
     renderMapAvailability(mapInfoResult);
     renderExternalDeliveryDestinations(externalDeliveryDestinations);
     renderDiscoveryDirectory(discoveryDirectory);

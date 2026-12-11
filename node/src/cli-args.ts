@@ -11,7 +11,7 @@ export const KNOWN_FLAGS: readonly string[] = [
   "allow-remote-reboot", "allow-remote-relay-command-ingest", "allow-service-calls", "auth-max-failures",
   "auth-throttle-include-local", "auth-window-ms", "battery-percent", "config", "connect", "data-dir", "device-class",
   "discover-peer", "discovery-public-address", "discovery-public-label", "discovery-register-interval-ms",
-  "discovery-service-url", "expose-emergency-beacons", "expose-position-tracks", "position-track-key", "position-track-key-file", "expose-location-registry", "expose-relay-registry",
+  "discovery-service-url", "expose-emergency-beacons", "expose-position-tracks", "enable-tracker", "position-track-key", "position-track-key-file", "expose-location-registry", "expose-relay-registry",
   "external-delivery-destinations", "external-delivery-poll-interval-ms", "external-delivery-ttl-ms", "id",
   "identity-dir", "lora-bandwidth-hz", "lora-baud-rate", "lora-chip", "lora-coding-rate-denominator",
   "lora-frequency-hz", "lora-serial-port", "lora-spreading-factor", "lora-tx-power-dbm", "map-file",

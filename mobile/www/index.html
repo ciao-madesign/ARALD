@@ -722,6 +722,31 @@
             <ul id="emergency-beacons"></ul>
           </details>
 
+          <details class="panel" id="tracker-panel" hidden>
+            <summary>
+              <div class="summary-row">
+                <h2><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><use href="#icon-map-pin"></use></svg> Il mio Tracker <span class="count" id="tracker-state"></span></h2>
+                <svg viewBox="0 0 24 24" class="icon chevron" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+              </div>
+              <p class="hint">Invia la tua posizione al gruppo per il tempo che scegli. Usa il GPS di questo telefono: se cade, il tracker si ferma e te lo dice.</p>
+            </summary>
+            <div id="tracker-config">
+              <label>Durata
+                <select id="tracker-duration"><option value="2">2 ore</option><option value="6">6 ore</option><option value="12">12 ore</option><option value="24">24 ore</option></select>
+              </label>
+              <label><input type="checkbox" id="tracker-fast"> Modalità spostamenti veloci</label>
+              <div id="tracker-fast-box" hidden>
+                <p class="hint">Attenzione, la modalità veloce ha dei contro:</p>
+                <ul id="tracker-fast-warnings"></ul>
+                <label><input type="checkbox" id="tracker-fast-ack"> Ho letto e voglio attivarla</label>
+              </div>
+            </div>
+            <button type="button" id="tracker-start">Avvia tracker</button>
+            <button type="button" id="tracker-stop" hidden>Ferma tracker</button>
+            <p class="hint is-urgent" id="tracker-error" hidden></p>
+            <ul id="tracker-notices"></ul>
+          </details>
+
           <details class="panel" id="position-tracks-panel" hidden>
             <summary>
               <div class="summary-row">

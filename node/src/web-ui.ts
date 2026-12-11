@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { BodyTooLargeError, LoopbackHttpServer, readRequestBody, sendBinary, sendJson } from "./loopback-http-server.js";
 import type { NomadNode } from "./node.js";
+import type { TrackerController } from "./tracker-controller.js";
 import type { ContentEncoding, ContentMetadata } from "./content.js";
 import { MAX_MESSAGE_TEXT_LENGTH, type StoredMessage } from "./message-history.js";
 import type { TrustLevel } from "./trust.js";
@@ -172,6 +173,12 @@ export interface WebUiOptions {
    * gateway whose password is handed to guests (the tracker group is a narrower audience).
    */
   exposePositionTracks?: boolean;
+  /**
+   * Enables `GET/POST /api/tracker` — start/stop of this node's own Tracker Mode session and the
+   * position pushed by the paired phone (`tracker-controller.ts`, `docs/beacon.md`). Needs a
+   * `networkPassword`; a position pushed by a phone is the only source (decision 2).
+   */
+  trackerController?: TrackerController;
   /**
    * Limite ai tentativi sbagliati sulla password di rete (docs/security.md voce #143): per indirizzo, mai globale — dopo
    * `maxFailures` (default 10) password presentate e sbagliate in `windowMs` (default 10 minuti) l'indirizzo riceve `429`
@@ -1182,6 +1189,7 @@ export class WebUiServer {
   private readonly exposeRelayRegistry: boolean;
   private readonly exposeEmergencyBeacons: boolean;
   private readonly exposePositionTracks: boolean;
+  private readonly trackerController: TrackerController | undefined;
   private readonly allowRemoteContentIngest: boolean;
   private readonly allowRemoteNodeAppendIngest: boolean;
   private readonly allowRemoteRelayCommandIngest: boolean;
@@ -1241,6 +1249,10 @@ export class WebUiServer {
     if (this.exposePositionTracks && !options.networkPassword) {
       throw new Error("WebUiServer: exposePositionTracks requires a networkPassword");
     }
+    this.trackerController = options.trackerController;
+    if (this.trackerController && !options.networkPassword) {
+      throw new Error("WebUiServer: trackerController requires a networkPassword");
+    }
     this.allowRemoteContentIngest = options.allowRemoteContentIngest ?? false;
     if (this.allowRemoteContentIngest && !options.networkPassword) {
       throw new Error("WebUiServer: allowRemoteContentIngest requires a networkPassword");
@@ -1276,6 +1288,7 @@ export class WebUiServer {
   }
 
   async stop(): Promise<void> {
+    this.trackerController?.close();
     await this.httpServer.stop();
   }
 
@@ -1350,6 +1363,10 @@ export class WebUiServer {
       }
       if (url.pathname === "/api/relay-command") {
         void this.handleSendRelayCommand(req, res);
+        return;
+      }
+      if (url.pathname === "/api/tracker") {
+        void this.handlePostTracker(req, res);
         return;
       }
       if (url.pathname === "/api/emergency-beacons") {
@@ -1515,6 +1532,11 @@ export class WebUiServer {
 
     if (url.pathname === "/api/position-tracks") {
       this.handleGetPositionTracks(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/tracker") {
+      this.handleGetTracker(req, res);
       return;
     }
 
@@ -2658,6 +2680,81 @@ export class WebUiServer {
     sendJson(res, 200, tracks);
   }
 
+  /** `GET /api/tracker` — stato della sessione + ultimi avvisi (polling del telefono). 404 se non attivato, poi 401. */
+  private handleGetTracker(req: IncomingMessage, res: ServerResponse): void {
+    if (!this.trackerController || !this.networkPassword) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+    if (!this.authorize(req, res, this.networkPassword)) return;
+    sendJson(res, 200, this.trackerController.status());
+  }
+
+  /**
+   * `POST /api/tracker` — `{action: "start", durationMs, fastMode?, acknowledgedFastModeWarnings?}`,
+   * `{action: "stop"}` o `{action: "position", lat, lon, timestamp?}` (la posizione del telefono
+   * abbinato, unica sorgente). Una durata mancante o non valida è un 400: il consenso a tempo è
+   * obbligatorio (decisione 3), mai un default silenzioso.
+   */
+  private async handlePostTracker(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.trackerController || !this.networkPassword) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+    if (!this.authorize(req, res, this.networkPassword)) return;
+    let raw: Buffer;
+    try {
+      raw = await readRequestBody(req, MAX_MESSAGE_BODY_BYTES, MAX_CALL_BODY_READ_MS);
+    } catch (err) {
+      if (res.writableEnded || res.destroyed) return;
+      if (err instanceof BodyTooLargeError) sendJson(res, 413, { error: "request body too large" });
+      else sendJson(res, 400, { error: "failed to read request body" });
+      return;
+    }
+    let body: { action?: unknown; durationMs?: unknown; fastMode?: unknown; acknowledgedFastModeWarnings?: unknown; lat?: unknown; lon?: unknown; timestamp?: unknown } | null;
+    try {
+      body = raw.length === 0 ? null : JSON.parse(raw.toString("utf8"));
+    } catch {
+      sendJson(res, 400, { error: "malformed JSON body" });
+      return;
+    }
+    const controller = this.trackerController;
+    switch (body?.action) {
+      case "position":
+        if (!controller.pushPosition(body.lat, body.lon, body.timestamp)) {
+          sendJson(res, 400, { error: "'lat' and 'lon' must be numbers within range" });
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      case "stop":
+        controller.stop();
+        sendJson(res, 200, controller.status());
+        return;
+      case "start": {
+        if (typeof body.durationMs !== "number") {
+          sendJson(res, 400, { error: "'durationMs' is required" });
+          return;
+        }
+        const result = controller.start({
+          durationMs: body.durationMs,
+          fastMode: body.fastMode === true,
+          acknowledgedFastModeWarnings: body.acknowledgedFastModeWarnings === true,
+        });
+        if (!result.ok) {
+          sendJson(res, result.reason === "already-active" ? 409 : 400, { error: result.reason });
+          return;
+        }
+        sendJson(res, 200, controller.status());
+        return;
+      }
+      default:
+        sendJson(res, 400, { error: "'action' must be start, stop or position" });
+    }
+  }
+
   /**
    * `GET /api/relays` — every registered relay, static fields plus current
    * online/last-seen state (`node.relayRegistry.list()`, `docs/beacon.md`
@@ -2769,6 +2866,12 @@ export class WebUiServer {
 
     try {
       const sighting = this.node.sendEmergencyBeacon({ message, lat, lon });
+      // Un SOS avvia (o prolunga) il tracker (decisione 3): la posizione dell'SOS è la prima del tracker, altrimenti
+      // la sessione troverebbe la sorgente vuota e si fermerebbe subito.
+      if (this.trackerController) {
+        if (lat !== undefined && lon !== undefined) this.trackerController.pushPosition(lat, lon);
+        this.trackerController.startFromSos();
+      }
       sendJson(res, 200, { beaconContentId: sighting.beaconContentId });
     } catch (err) {
       // sendEmergencyBeacon()'s own validation throws for a rejected input (bad message/lat/lon —
